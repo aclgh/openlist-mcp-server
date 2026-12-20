@@ -1,29 +1,35 @@
 """Advanced file operation tools for OpenList MCP Server.
 
-Includes offline download, archive decompression, and related utilities.
+Includes offline download, archive decompression, SSH key management,
+torrent utilities, and duplicate finding.
 """
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import binascii
 import contextlib
-import ipaddress
 import json
 import os
 import posixpath
 from typing import Any
 from urllib.parse import urlparse
 
-import httpx
-
-from .._compat import FastMCP
+from .._compat import (
+    ADDITIVE,
+    ADDITIVE_EXTERNAL,
+    DESTRUCTIVE,
+    DESTRUCTIVE_IDEMPOTENT,
+    READ_ONLY,
+    FastMCP,
+)
 from ..client import get_client
 from ..config import get_config
 from . import (
     _human_size,
+    _is_dir_item,
     _list_items,
+    _reject_internal_url,
     enforce_path_allowed,
     enforce_writable,
     normalize_names,
@@ -31,79 +37,14 @@ from . import (
     validate_path,
 )
 
-# Internal IP ranges that should be blocked for SSRF prevention.
-_PRIVATE_NETWORKS = [
-    ipaddress.ip_network("127.0.0.0/8"),  # loopback
-    ipaddress.ip_network("10.0.0.0/8"),  # RFC 1918
-    ipaddress.ip_network("172.16.0.0/12"),  # RFC 1918
-    ipaddress.ip_network("192.168.0.0/16"),  # RFC 1918
-    ipaddress.ip_network("169.254.0.0/16"),  # link-local
-    ipaddress.ip_network("::1/128"),  # IPv6 loopback
-    ipaddress.ip_network("fc00::/7"),  # IPv6 unique-local
-    ipaddress.ip_network("fe80::/10"),  # IPv6 link-local
-]
-
 # URL schemes allowed for offline download. Add new protocols here.
 _SAFE_SCHEMES = {"http", "https", "magnet", "ftp", "sftp"}
-
-
-def _is_private_ip(ip_str: str) -> bool:
-    """Check if an IP address string belongs to a private/internal network."""
-    try:
-        addr = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-    return any(addr in network for network in _PRIVATE_NETWORKS)
-
-
-async def _reject_internal_url(url: str) -> None:
-    """Reject URLs that resolve to internal/private IP addresses (SSRF prevention).
-
-    Resolves the hostname to IP address(es) and raises ValueError if any
-    resolved IP is in a private or loopback range. DNS resolution runs in the
-    event loop's executor so it never blocks the MCP server.
-    """
-    parsed = urlparse(url)
-    host = parsed.hostname
-    if not host:
-        raise ValueError(f"URL has no hostname: {url}")
-
-    # Direct IP check first (no DNS lookup needed)
-    try:
-        ipaddress.ip_address(host)
-        if _is_private_ip(host):
-            raise ValueError(
-                f"URL points to a private/internal IP address ({host}), "
-                "which is not allowed for security reasons."
-            )
-        # Public IP is fine, no need for DNS resolution
-        return
-    except ValueError:
-        # Not a bare IP — resolve the hostname
-        pass
-
-    # DNS resolution for hostnames (async — runs in the default executor)
-    try:
-        addrinfo = await asyncio.get_running_loop().getaddrinfo(host, None)
-    except OSError as exc:
-        raise ValueError(
-            f"Cannot resolve hostname '{host}' for SSRF check: {exc}. "
-            f"If this is a valid external host, try again or use a direct IP URL."
-        ) from exc
-
-    for info in addrinfo:
-        ip_str = str(info[4][0])
-        if _is_private_ip(ip_str):
-            raise ValueError(
-                f"URL resolves to a private/internal IP address ({ip_str}), "
-                "which is not allowed for security reasons."
-            )
 
 
 def register_advanced_tools(mcp: FastMCP) -> None:
     """Register advanced file operation MCP tools."""
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_capabilities() -> str:
         """Summarize this MCP server's OpenList capabilities and safety settings.
 
@@ -174,7 +115,7 @@ def register_advanced_tools(mcp: FastMCP) -> None:
         }
         return json.dumps(capabilities, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE_EXTERNAL)
     async def offline_download(
         url: str,
         path: str = "/",
@@ -226,17 +167,18 @@ def register_advanced_tools(mcp: FastMCP) -> None:
         data = await client.request("POST", "fs/add_offline_download", json=body)
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE_EXTERNAL)
     async def batch_download(
         urls: list[str],
         path: str = "/",
         tool: str = "aria2",
         delete_policy: str = "",
     ) -> str:
-        """Download multiple files from remote URLs at once.
+        """Download multiple files from remote URLs in a single batch request.
 
-        Each URL is added as a separate offline download task. Use
-        `list_tasks` or `get_task_info` to monitor progress.
+        Submits all URLs together via OpenList's native `urls` array on
+        `/api/fs/add_offline_download`. Use `list_tasks` or `get_task_info` to
+        monitor progress.
 
         Args:
             urls: List of remote URLs to download.
@@ -245,7 +187,7 @@ def register_advanced_tools(mcp: FastMCP) -> None:
             delete_policy: Optional delete policy for completed tasks.
 
         Returns:
-            JSON string with results for each URL.
+            JSON string with created task info returned by OpenList.
         """
         enforce_path_allowed(path)
         enforce_writable("batch_download")
@@ -265,22 +207,15 @@ def register_advanced_tools(mcp: FastMCP) -> None:
                 await _reject_internal_url(url)
 
         client = await get_client()
-        results = []
-        for url in urls:
-            try:
-                body: dict[str, Any] = {"urls": [url], "path": path}
-                if tool:
-                    body["tool"] = tool
-                if delete_policy:
-                    body["delete_policy"] = delete_policy
-                data = await client.request("POST", "fs/add_offline_download", json=body)
-                results.append({"url": url, "status": "created", "result": data})
-            except Exception as e:
-                results.append({"url": url, "status": "failed", "error": str(e)})
+        body: dict[str, Any] = {"urls": urls, "path": path}
+        if tool:
+            body["tool"] = tool
+        if delete_policy:
+            body["delete_policy"] = delete_policy
+        data = await client.request("POST", "fs/add_offline_download", json=body)
+        return json.dumps(data, indent=2, ensure_ascii=False)
 
-        return json.dumps(results, indent=2, ensure_ascii=False)
-
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def find_duplicates(
         path: str = "/",
         by: str = "name_size",
@@ -318,8 +253,7 @@ def register_advanced_tools(mcp: FastMCP) -> None:
             for item in items:
                 name = item["name"]
                 size = item.get("size", 0) or 0
-                typ = item.get("type", "")
-                is_dir = typ in (1, "dir", "folder")
+                is_dir = _is_dir_item(item)
 
                 if is_dir:
                     sub_path = f"{dir_path.rstrip('/')}/{name}"
@@ -356,103 +290,7 @@ def register_advanced_tools(mcp: FastMCP) -> None:
         }
         return json.dumps(result, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
-    async def content_preview(
-        path: str,
-        max_chars: int = 5000,
-        password: str = "",
-    ) -> str:
-        """Preview the first portion of a text file's content.
-
-        Useful for quickly inspecting log files, CSV data, source code,
-        configuration files, or other text-based files without downloading
-        the entire file. Fetches the raw content via download URL.
-
-        For binary files or very large files, the preview may be truncated.
-
-        Args:
-            path: Full path to the file to preview.
-            max_chars: Maximum number of characters to return. Defaults to 5000.
-            password: Password if the path is password-protected.
-
-        Returns:
-            The file content preview as plain text, or an error message.
-        """
-        enforce_path_allowed(path)
-        client = await get_client()
-
-        # Get the file info to find raw_url
-        data = await client.request(
-            "POST",
-            "fs/get",
-            json={"path": path, "password": password},
-        )
-        raw_url = data.get("raw_url", "") if isinstance(data, dict) else ""
-
-        if not raw_url:
-            return json.dumps(
-                {"ok": False, "error": "No download URL available for this file."},
-                ensure_ascii=False,
-            )
-
-        # Fetch with range to limit bytes
-
-        try:
-            async with httpx.AsyncClient(timeout=15) as hc:
-                resp = await hc.get(raw_url, headers={"Range": f"bytes=0-{max_chars * 2}"})
-                content_bytes = resp.content
-        except Exception as e:
-            return json.dumps(
-                {"ok": False, "error": f"Failed to fetch content: {e}"},
-                ensure_ascii=False,
-            )
-
-        # Try to decode as text
-        try:
-            text = content_bytes.decode("utf-8")
-        except UnicodeDecodeError:
-            try:
-                text = content_bytes.decode("latin-1")
-            except Exception:
-                return json.dumps(
-                    {"ok": False, "error": "File is binary — cannot preview as text."},
-                    ensure_ascii=False,
-                )
-
-        # Truncate
-        if len(text) > max_chars:
-            text = text[:max_chars] + "\n... (truncated)"
-
-        # Wrap in a code block for readability
-        ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
-        lang_map = {
-            "py": "python",
-            "js": "javascript",
-            "ts": "typescript",
-            "html": "html",
-            "css": "css",
-            "json": "json",
-            "xml": "xml",
-            "yaml": "yaml",
-            "yml": "yaml",
-            "md": "markdown",
-            "sh": "bash",
-            "bash": "bash",
-            "csv": "csv",
-            "txt": "text",
-        }
-        lang = lang_map.get(ext, "")
-
-        result = {
-            "path": path,
-            "total_bytes": len(content_bytes),
-            "preview_chars": len(text),
-            "preview": text,
-            "language": lang,
-        }
-        return json.dumps(result, indent=2, ensure_ascii=False)
-
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_archive_extensions() -> str:
         """Get the list of archive file extensions supported by the server.
 
@@ -466,7 +304,7 @@ def register_advanced_tools(mcp: FastMCP) -> None:
         data = await client.request("GET", "public/archive_extensions", require_auth=False)
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_archive_meta(
         path: str,
         archive_pass: str = "",
@@ -499,7 +337,7 @@ def register_advanced_tools(mcp: FastMCP) -> None:
         data = await client.request("POST", "fs/archive/meta", json=body)
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE)
     async def decompress_archive(
         src_dir: str,
         names: list[str] | str,
@@ -549,7 +387,7 @@ def register_advanced_tools(mcp: FastMCP) -> None:
         data = await client.request("POST", "fs/archive/decompress", json=body)
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def list_archive_files(
         src_dir: str,
         name: str,
@@ -585,30 +423,7 @@ def register_advanced_tools(mcp: FastMCP) -> None:
         data = await client.request("POST", "fs/archive/list", json=body)
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
-    async def get_me() -> str:
-        """Get the current authenticated user's profile information.
-
-        Returns user details including username, role, permissions, and 2FA status.
-        """
-        client = await get_client()
-        data = await client.request("GET", "me")
-        return json.dumps(data, indent=2, ensure_ascii=False)
-
-    @mcp.tool()
-    async def logout() -> str:
-        """Logout from the OpenList server and invalidate the current token.
-
-        After logout, the next API call will trigger automatic re-login
-        using configured credentials.
-        """
-        client = await get_client()
-        await client.request("GET", "auth/logout")
-        # Clear the cached token via the public method
-        client.clear_token()
-        return "Logged out successfully. Token invalidated."
-
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def list_download_tools() -> str:
         """List available offline download tools configured on this OpenList server.
 
@@ -624,7 +439,64 @@ def register_advanced_tools(mcp: FastMCP) -> None:
         tools = data if isinstance(data, list) else data.get("value", data.get("data", []))
         return json.dumps(tools, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
+    async def list_my_ssh_keys() -> str:
+        """List SSH public keys for the current user.
+
+        Useful when the OpenList server uses SFTP/SSH storage backends.
+
+        Returns:
+            JSON string with SSH key list.
+        """
+        client = await get_client()
+        data = await client.request("GET", "me/sshkey/list")
+        return json.dumps(data, indent=2, ensure_ascii=False)
+
+    @mcp.tool(annotations=ADDITIVE)
+    async def add_ssh_key(title: str, public_key: str) -> str:
+        """Add a new SSH public key for the current user.
+
+        Args:
+            title: A name/label for the key (e.g. "my-laptop").
+            public_key: The SSH public key content (ssh-rsa AAA...).
+
+        Returns:
+            Success or error message.
+        """
+        if not title or not public_key:
+            return "Both title and public_key are required."
+        enforce_writable("add_ssh_key")
+        client = await get_client()
+        await client.request(
+            "POST",
+            "me/sshkey/add",
+            json={"title": title, "public_key": public_key},
+        )
+        return f"SSH public key '{title}' added successfully."
+
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
+    async def delete_ssh_key(key_id: int, confirm: bool = False) -> str:
+        """Delete an SSH public key by its ID.
+
+        Args:
+            key_id: The numeric ID of the SSH key to delete.
+            confirm: Must be true to actually delete. Defaults to false.
+
+        Returns:
+            Success or error message.
+        """
+        if not confirm:
+            return "⚠️ SSH key deletion not performed. Re-run with confirm=true to delete it."
+        enforce_writable("delete_ssh_key")
+        client = await get_client()
+        await client.request(
+            "POST",
+            "me/sshkey/delete",
+            json={"id": key_id},
+        )
+        return f"SSH key {key_id} deleted successfully."
+
+    @mcp.tool(annotations=READ_ONLY)
     async def parse_torrent(
         torrent_data: str,
     ) -> str:
@@ -648,7 +520,7 @@ def register_advanced_tools(mcp: FastMCP) -> None:
         )
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def torrent_upload_parse(
         torrent_data: str,
     ) -> str:
@@ -691,7 +563,7 @@ def register_advanced_tools(mcp: FastMCP) -> None:
         )
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE)
     async def generate_torrent(
         path: str,
     ) -> str:
@@ -716,7 +588,7 @@ def register_advanced_tools(mcp: FastMCP) -> None:
         )
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE)
     async def torrent_rapid_upload(
         torrent_data: str,
         path: str = "/",

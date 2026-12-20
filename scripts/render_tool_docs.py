@@ -71,7 +71,7 @@ class _Recorder:
     def __init__(self) -> None:
         self.tools: dict[str, object] = {}
 
-    def tool(self):
+    def tool(self, **kwargs: object):
         def decorator(fn):
             self.tools[fn.__name__] = fn
             return fn
@@ -217,15 +217,15 @@ _ZH: dict[str, str] = {
     "add_ssh_key": "添加新的 SSH 公钥。受 `OPENLIST_READONLY` 保护。",
     "batch_cancel_tasks": "按 ID 批量取消任务。需 `confirm=true`。",
     "batch_delete_tasks": "按 ID 批量删除任务记录。需 `confirm=true`。",
-    "batch_download": "批量离线下载多个 URL。",
+    "batch_download": "通过原生批量接口一次提交多个离线下载 URL。",
     "batch_rename": "批量重命名同一目录下的多个文件/文件夹。",
     "batch_retry_tasks": "按 ID 批量重试失败任务。",
     "build_search_index": "触发全量重建搜索索引。需要 `confirm=true`。",
-    "cancel_share": "`disable_share` 的别名。",
     "cancel_task": "取消正在运行的任务。需 `confirm=true`。",
     "clear_done_tasks": "清除所有已完成/失败/取消的任务。",
     "clear_search_index": "清空整个搜索索引。需要 `confirm=true`。",
     "clear_succeeded_tasks": "仅清除成功完成的任务。",
+    "configure_download_client": "统一配置离线下载客户端（aria2/qbittorrent/transmission/115/123/pikpak/thunder 等）。需要 `confirm=true`。",
     "content_preview": "通过 Range 请求预览文本文件内容。",
     "copy": "复制文件/文件夹到另一目录。",
     "create_folder": "创建目录。",
@@ -297,18 +297,6 @@ _ZH: dict[str, str] = {
     "retry_task": "重试失败的任务。",
     "save_settings": "原子性更新一个或多个全局设置。需要 `confirm=true`。",
     "search_files": "按关键字搜索文件（需 OpenList 启用搜索索引）。",
-    "set_115": "配置 115 客户端（`temp_dir`）。需要 `confirm=true`。",
-    "set_115_open": "配置 115 Open 客户端（`temp_dir`）。需要 `confirm=true`。",
-    "set_123_open": "配置 123 Open 客户端（`temp_dir`、`callback_url`）。需要 `confirm=true`。",
-    "set_123_pan": "配置 123 网盘客户端（`temp_dir`）。需要 `confirm=true`。",
-    "set_aria2": "配置 aria2 离线下载客户端（`uri`、`secret`）。需要 `confirm=true`。",
-    "set_guangyapan": "配置光雅盘客户端（`temp_dir`）。需要 `confirm=true`。",
-    "set_pikpak": "配置 PikPak 客户端（`temp_dir`）。需要 `confirm=true`。",
-    "set_qbittorrent": "配置 qBittorrent 客户端（`url`、`seedtime`）。需要 `confirm=true`。",
-    "set_thunder": "配置迅雷客户端（`temp_dir`）。需要 `confirm=true`。",
-    "set_thunder_browser": "配置迅雷浏览器客户端（`temp_dir`）。需要 `confirm=true`。",
-    "set_thunderx": "配置 ThunderX 客户端（`temp_dir`）。需要 `confirm=true`。",
-    "set_transmission": "配置 Transmission 客户端（`uri`、`seedtime`）。需要 `confirm=true`。",
     "start_manual_scan": "启动对某个存储挂载点的一次性手动扫描。需要 `confirm=true`。",
     "stop_indexing": "停止当前索引构建进程。需要 `confirm=true`。",
     "stop_manual_scan": "停止正在运行的手动扫描。需要 `confirm=true`。",

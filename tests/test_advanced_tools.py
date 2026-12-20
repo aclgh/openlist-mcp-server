@@ -1,5 +1,7 @@
 """Behavior tests for advanced MCP tools."""
 
+import json
+
 import pytest
 
 
@@ -129,3 +131,51 @@ async def test_find_duplicates_respects_allowed_paths(advanced_tools, monkeypatc
         await tools["find_duplicates"]("/private")
 
     assert client.requests == []
+
+
+@pytest.mark.asyncio
+async def test_find_duplicates_paginates_beyond_200_items(advanced_tools, monkeypatch) -> None:
+    tools, _ = advanced_tools
+    items = [{"name": f"unique_{i:03d}.txt", "is_dir": False, "size": 100 + i} for i in range(210)]
+    items.append({"name": "dup.txt", "is_dir": False, "size": 42})
+
+    class PagedClient:
+        async def request(self, method: str, path: str, **kwargs):
+            body = kwargs["json"]
+            if body["path"] == "/root":
+                page, per_page = body["page"], body["per_page"]
+                full = [{"name": "sub", "is_dir": True, "size": 0}, *items]
+                start = (page - 1) * per_page
+                return {"content": full[start : start + per_page], "total": len(full)}
+            if body["path"] == "/root/sub":
+                return {
+                    "content": [{"name": "dup.txt", "is_dir": False, "size": 42}],
+                    "total": 1,
+                }
+            return {"content": [], "total": 0}
+
+    async def fake_get_client():
+        return PagedClient()
+
+    monkeypatch.setattr("openlist_mcp.tools.advanced.get_client", fake_get_client)
+
+    result = json.loads(await tools["find_duplicates"]("/root"))
+
+    assert result["total_duplicate_groups"] == 1
+    assert result["duplicates"][0]["key"] == "dup.txt:42"
+
+
+@pytest.mark.asyncio
+async def test_batch_download_sends_single_native_urls_request(advanced_tools) -> None:
+    tools, client = advanced_tools
+    urls = ["https://93.184.216.34/a.zip", "https://93.184.216.34/b.zip"]
+
+    await tools["batch_download"](urls=urls, path="/downloads", tool="aria2")
+
+    assert client.requests == [
+        (
+            "POST",
+            "fs/add_offline_download",
+            {"json": {"urls": urls, "path": "/downloads", "tool": "aria2"}},
+        )
+    ]

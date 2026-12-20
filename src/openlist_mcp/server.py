@@ -17,7 +17,7 @@ Environment Variables:
     OPENLIST_ALLOWED_PATHS - Comma-separated path allowlist (optional)
     OPENLIST_LOCAL_UPLOAD_ROOTS - Directories upload_local_file may read; the tool is off unless set (optional)
     OPENLIST_SKILLS   - Tool groups to load: core|default|all|custom (optional)
-                        core=30 tools, default=49 tools, all=110 tools (default: core)
+                        core=30 tools, default=48 tools, all=98 tools (default: core)
                         custom example: "fs,transfer,task"
 """
 
@@ -152,7 +152,7 @@ def main() -> None:
             f"║  Skills preset: {skills_line:<38}║\n"
             "║                                                              ║\n"
             "║  Loaded groups:                                              ║\n"
-            f"║  [✓] auth       认证/SSH密钥/个人设置              (6个)                 ║\n"
+            f"║  [✓] auth       {SKILL_GROUP_META['auth']['desc']:<28} ({AUTH_COUNT}个)              ║\n"
             + "\n".join(f"║{g:<77}║" for g in group_details)
             + "\n"
             "║                                                              ║\n"
@@ -172,7 +172,7 @@ def main() -> None:
             + upgrade_notice
             + '║  Then try: "List files on my OpenList server."               ║\n'
             "║                                                              ║\n"
-            "║  For more: https://github.com/hbestm/openlist-mcp-server     ║\n"
+            "║  For more: https://github.com/aclgh/openlist-mcp-server      ║\n"
             "║                                                              ║\n"
             "╚══════════════════════════════════════════════════════════════╝\n",
             file=sys.stderr,

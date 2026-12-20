@@ -10,7 +10,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .._compat import FastMCP
+from .._compat import (
+    ADDITIVE,
+    ADDITIVE_IDEMPOTENT,
+    DESTRUCTIVE,
+    DESTRUCTIVE_IDEMPOTENT,
+    READ_ONLY,
+    FastMCP,
+)
 from ..client import OpenListError, get_client
 from . import enforce_path_allowed, enforce_writable, validate_pagination
 
@@ -120,6 +127,52 @@ def _parse_addition(addition: str) -> dict[str, Any]:
     return parsed
 
 
+_DOWNLOAD_CLIENT_SPECS: dict[str, dict[str, str]] = {
+    "aria2": {"endpoint": "admin/setting/set_aria2", "display": "aria2", "kind": "uri_secret"},
+    "qbittorrent": {
+        "endpoint": "admin/setting/set_qbit",
+        "display": "qBittorrent",
+        "kind": "url_seedtime",
+    },
+    "transmission": {
+        "endpoint": "admin/setting/set_transmission",
+        "display": "Transmission",
+        "kind": "uri_seedtime",
+    },
+    "115": {"endpoint": "admin/setting/set_115", "display": "115", "kind": "temp_dir"},
+    "115_open": {
+        "endpoint": "admin/setting/set_115_open",
+        "display": "115 Open",
+        "kind": "temp_dir",
+    },
+    "123_pan": {"endpoint": "admin/setting/set_123_pan", "display": "123 Pan", "kind": "temp_dir"},
+    "123_open": {
+        "endpoint": "admin/setting/set_123_open",
+        "display": "123 Open",
+        "kind": "temp_dir_callback",
+    },
+    "pikpak": {"endpoint": "admin/setting/set_pikpak", "display": "PikPak", "kind": "temp_dir"},
+    "thunder": {"endpoint": "admin/setting/set_thunder", "display": "Thunder", "kind": "temp_dir"},
+    "thunderx": {
+        "endpoint": "admin/setting/set_thunderx",
+        "display": "ThunderX",
+        "kind": "temp_dir",
+    },
+    "thunder_browser": {
+        "endpoint": "admin/setting/set_thunder_browser",
+        "display": "Thunder Browser",
+        "kind": "temp_dir",
+    },
+    "guangyapan": {
+        "endpoint": "admin/setting/set_guangyapan",
+        "display": "GuangYaPan",
+        "kind": "temp_dir",
+    },
+}
+
+_DOWNLOAD_CLIENT_ALIASES = {"qbit": "qbittorrent"}
+
+
 async def _save_driver_config(endpoint: str, body: dict[str, Any]) -> dict:
     """POST a driver config to admin/setting/set_* and return the response.
 
@@ -146,7 +199,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
 
     # ─────────────────────────── Storage (read-only) ───────────────────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def list_storages() -> str:
         """List all configured storage backends on the OpenList server.
 
@@ -160,7 +213,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         data = await client.request("GET", "admin/storage/list")
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_storage_info(storage_id: int) -> str:
         """Get detailed information about a specific storage backend.
 
@@ -177,7 +230,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
 
     # ─────────────────────────── Driver (read-only) ────────────────────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def list_drivers() -> str:
         """List all registered storage driver names on the server.
 
@@ -191,7 +244,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         data = await client.request("GET", "admin/driver/names")
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_driver_info(driver: str) -> str:
         """Get detailed information about a specific storage driver.
 
@@ -208,7 +261,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         data = await client.request("GET", "admin/driver/info", params={"driver": driver})
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def list_drivers_detail() -> str:
         """List all storage drivers with full configuration templates.
 
@@ -225,7 +278,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
 
     # ─────────────────────────── Settings (read + write) ───────────────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_settings() -> str:
         """List all global settings on the OpenList server.
 
@@ -239,7 +292,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         data = await client.request("GET", "admin/setting/list")
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_setting(key: str) -> str:
         """Get a single global setting by its key.
 
@@ -254,7 +307,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         data = await client.request("GET", "admin/setting/get", params={"key": key})
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def save_settings(
         settings: list[dict],
         confirm: bool = False,
@@ -284,7 +337,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         await client.request("POST", "admin/setting/save", json=settings)
         return f"Settings saved successfully ({len(settings)} key(s))."
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def delete_setting(
         key: str,
         confirm: bool = False,
@@ -316,7 +369,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
 
     # ─────────────────────────── Search Index ──────────────────────────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_index_progress() -> str:
         """Get the current search index building progress.
 
@@ -329,7 +382,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         data = await client.request("GET", "admin/index/progress")
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE_IDEMPOTENT)
     async def build_search_index(confirm: bool = False) -> str:
         """Build the full-text search index for all storages.
 
@@ -353,7 +406,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         await client.request("POST", "admin/index/build")
         return "Search index build started. Use get_index_progress to monitor."
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE_IDEMPOTENT)
     async def update_search_index(
         paths: list[str] | None = None,
         confirm: bool = False,
@@ -378,12 +431,15 @@ def register_admin_tools(mcp: FastMCP) -> None:
                 "⚠️ Re-run with confirm=true to update the search index."
             )
         enforce_writable("update_search_index")
+        if paths:
+            for p in paths:
+                enforce_path_allowed(p)
         client = await get_client()
         body = {"paths": paths} if paths else {}
         await client.request("POST", "admin/index/update", json=body)
         return "Search index update started."
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def stop_indexing(confirm: bool = False) -> str:
         """Stop the current search index building or updating operation.
 
@@ -403,7 +459,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         await client.request("POST", "admin/index/stop")
         return "Indexing operation stopped."
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def clear_search_index(confirm: bool = False) -> str:
         """Delete all search index data.
 
@@ -428,7 +484,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
 
     # ─────────────────────────── User Management ───────────────────────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def list_users(
         page: int = 1,
         per_page: int = 30,
@@ -454,7 +510,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         )
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_user(user_id: int) -> str:
         """Get detailed information about a specific user (Admin only).
 
@@ -474,7 +530,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
 
     # ─────────────────────────── Meta Management ───────────────────────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def list_metas() -> str:
         """List all metadata configurations on the server (Admin only).
 
@@ -488,7 +544,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         data = await client.request("GET", "admin/meta/list")
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_meta(meta_id: int) -> str:
         """Get a specific metadata configuration by its ID (Admin only).
 
@@ -503,7 +559,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         data = await client.request("GET", "admin/meta/get", params={"id": meta_id})
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE)
     async def create_meta(
         path: str,
         password: str | None = None,
@@ -576,7 +632,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         await client.request("POST", "admin/meta/create", json=body)
         return f"Metadata created for {body['path']}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def update_meta(
         meta_id: int,
         path: str = "",
@@ -647,7 +703,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         await client.request("POST", "admin/meta/update", json=body)
         return f"Metadata updated: id={meta_id} (path {body.get('path')})"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def delete_meta(meta_id: int, confirm: bool = False) -> str:
         """Delete a metadata entry (Admin only).
 
@@ -672,7 +728,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
 
     # ─────────────────────────── Token Management ──────────────────────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE)
     async def reset_api_token(confirm: bool = False) -> str:
         """Reset the server API token (Admin only).
 
@@ -698,7 +754,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
 
     # ─────────────────────────── Manual Scan ───────────────────────────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE_IDEMPOTENT)
     async def start_manual_scan(
         path: str,
         limit: float = 0,
@@ -721,6 +777,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         if not confirm:
             return "⚠️ Manual scan not started. Re-run with confirm=true to start the scan."
         enforce_writable("start_manual_scan")
+        enforce_path_allowed(path)
         body: dict = {"path": path}
         if limit and limit > 0:
             body["limit"] = limit
@@ -728,7 +785,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         await client.request("POST", "admin/scan/start", json=body)
         return f"Manual scan started for: {path}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def stop_manual_scan(confirm: bool = False) -> str:
         """Stop a running manual scan (Admin only).
 
@@ -745,7 +802,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         await client.request("POST", "admin/scan/stop")
         return "Manual scan stopped."
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_manual_scan_progress() -> str:
         """Get the progress of the running (or last) manual scan (Admin only).
 
@@ -758,216 +815,9 @@ def register_admin_tools(mcp: FastMCP) -> None:
         data = await client.request("GET", "admin/scan/progress")
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
-    async def set_115(temp_dir: str = "", confirm: bool = False) -> str:
-        """Configure the 115 offline-download client (Admin only).
-
-        Args:
-            temp_dir: Server-side temporary download folder for this client.
-            confirm: Must be true to actually save. Defaults to false.
-
-        Returns:
-            Confirmation or error message.
-        """
-        if not confirm:
-            return "⚠️ 115 not configured. Re-run with confirm=true to save."
-        enforce_writable("set_115")
-        if not temp_dir.strip():
-            return json.dumps(
-                {"ok": False, "error": "temp_dir is required (server-side download temp folder)."}
-            )
-        data = await _save_driver_config("admin/setting/set_115", {"temp_dir": temp_dir.strip()})
-        return f"115 configured. Server: {json.dumps(data, ensure_ascii=False)}"
-
-    @mcp.tool()
-    async def set_115_open(temp_dir: str = "", confirm: bool = False) -> str:
-        """Configure the 115 Open offline-download client (Admin only).
-
-        Args:
-            temp_dir: Server-side temporary download folder for this client.
-            confirm: Must be true to actually save. Defaults to false.
-
-        Returns:
-            Confirmation or error message.
-        """
-        if not confirm:
-            return "⚠️ 115 Open not configured. Re-run with confirm=true to save."
-        enforce_writable("set_115_open")
-        if not temp_dir.strip():
-            return json.dumps(
-                {"ok": False, "error": "temp_dir is required (server-side download temp folder)."}
-            )
-        data = await _save_driver_config(
-            "admin/setting/set_115_open", {"temp_dir": temp_dir.strip()}
-        )
-        return f"115 Open configured. Server: {json.dumps(data, ensure_ascii=False)}"
-
-    @mcp.tool()
-    async def set_123_pan(temp_dir: str = "", confirm: bool = False) -> str:
-        """Configure the 123 Pan offline-download client (Admin only).
-
-        Args:
-            temp_dir: Server-side temporary download folder for this client.
-            confirm: Must be true to actually save. Defaults to false.
-
-        Returns:
-            Confirmation or error message.
-        """
-        if not confirm:
-            return "⚠️ 123 Pan not configured. Re-run with confirm=true to save."
-        enforce_writable("set_123_pan")
-        if not temp_dir.strip():
-            return json.dumps(
-                {"ok": False, "error": "temp_dir is required (server-side download temp folder)."}
-            )
-        data = await _save_driver_config(
-            "admin/setting/set_123_pan", {"temp_dir": temp_dir.strip()}
-        )
-        return f"123 Pan configured. Server: {json.dumps(data, ensure_ascii=False)}"
-
-    @mcp.tool()
-    async def set_pikpak(temp_dir: str = "", confirm: bool = False) -> str:
-        """Configure the PikPak offline-download client (Admin only).
-
-        Args:
-            temp_dir: Server-side temporary download folder for this client.
-            confirm: Must be true to actually save. Defaults to false.
-
-        Returns:
-            Confirmation or error message.
-        """
-        if not confirm:
-            return "⚠️ PikPak not configured. Re-run with confirm=true to save."
-        enforce_writable("set_pikpak")
-        if not temp_dir.strip():
-            return json.dumps(
-                {"ok": False, "error": "temp_dir is required (server-side download temp folder)."}
-            )
-        data = await _save_driver_config("admin/setting/set_pikpak", {"temp_dir": temp_dir.strip()})
-        return f"PikPak configured. Server: {json.dumps(data, ensure_ascii=False)}"
-
-    @mcp.tool()
-    async def set_thunder(temp_dir: str = "", confirm: bool = False) -> str:
-        """Configure the Thunder offline-download client (Admin only).
-
-        Args:
-            temp_dir: Server-side temporary download folder for this client.
-            confirm: Must be true to actually save. Defaults to false.
-
-        Returns:
-            Confirmation or error message.
-        """
-        if not confirm:
-            return "⚠️ Thunder not configured. Re-run with confirm=true to save."
-        enforce_writable("set_thunder")
-        if not temp_dir.strip():
-            return json.dumps(
-                {"ok": False, "error": "temp_dir is required (server-side download temp folder)."}
-            )
-        data = await _save_driver_config(
-            "admin/setting/set_thunder", {"temp_dir": temp_dir.strip()}
-        )
-        return f"Thunder configured. Server: {json.dumps(data, ensure_ascii=False)}"
-
-    @mcp.tool()
-    async def set_thunderx(temp_dir: str = "", confirm: bool = False) -> str:
-        """Configure the ThunderX offline-download client (Admin only).
-
-        Args:
-            temp_dir: Server-side temporary download folder for this client.
-            confirm: Must be true to actually save. Defaults to false.
-
-        Returns:
-            Confirmation or error message.
-        """
-        if not confirm:
-            return "⚠️ ThunderX not configured. Re-run with confirm=true to save."
-        enforce_writable("set_thunderx")
-        if not temp_dir.strip():
-            return json.dumps(
-                {"ok": False, "error": "temp_dir is required (server-side download temp folder)."}
-            )
-        data = await _save_driver_config(
-            "admin/setting/set_thunderx", {"temp_dir": temp_dir.strip()}
-        )
-        return f"ThunderX configured. Server: {json.dumps(data, ensure_ascii=False)}"
-
-    @mcp.tool()
-    async def set_thunder_browser(temp_dir: str = "", confirm: bool = False) -> str:
-        """Configure the Thunder Browser offline-download client (Admin only).
-
-        Args:
-            temp_dir: Server-side temporary download folder for this client.
-            confirm: Must be true to actually save. Defaults to false.
-
-        Returns:
-            Confirmation or error message.
-        """
-        if not confirm:
-            return "⚠️ Thunder Browser not configured. Re-run with confirm=true to save."
-        enforce_writable("set_thunder_browser")
-        if not temp_dir.strip():
-            return json.dumps(
-                {"ok": False, "error": "temp_dir is required (server-side download temp folder)."}
-            )
-        data = await _save_driver_config(
-            "admin/setting/set_thunder_browser", {"temp_dir": temp_dir.strip()}
-        )
-        return f"Thunder Browser configured. Server: {json.dumps(data, ensure_ascii=False)}"
-
-    @mcp.tool()
-    async def set_guangyapan(temp_dir: str = "", confirm: bool = False) -> str:
-        """Configure the GuangYaPan offline-download client (Admin only).
-
-        Args:
-            temp_dir: Server-side temporary download folder for this client.
-            confirm: Must be true to actually save. Defaults to false.
-
-        Returns:
-            Confirmation or error message.
-        """
-        if not confirm:
-            return "⚠️ GuangYaPan not configured. Re-run with confirm=true to save."
-        enforce_writable("set_guangyapan")
-        if not temp_dir.strip():
-            return json.dumps(
-                {"ok": False, "error": "temp_dir is required (server-side download temp folder)."}
-            )
-        data = await _save_driver_config(
-            "admin/setting/set_guangyapan", {"temp_dir": temp_dir.strip()}
-        )
-        return f"GuangYaPan configured. Server: {json.dumps(data, ensure_ascii=False)}"
-
-    @mcp.tool()
-    async def set_123_open(
-        temp_dir: str = "", callback_url: str = "", confirm: bool = False
-    ) -> str:
-        """Configure the 123 Open offline-download client (Admin only).
-
-        Args:
-            temp_dir: Server-side temporary download folder.
-            callback_url: Optional upload callback URL.
-            confirm: Must be true to actually save. Defaults to false.
-
-        Returns:
-            Confirmation or error message.
-        """
-        if not confirm:
-            return "⚠️ 123 Open not configured. Re-run with confirm=true to save."
-        enforce_writable("set_123_open")
-        if not temp_dir.strip():
-            return json.dumps(
-                {"ok": False, "error": "temp_dir is required (server-side download temp folder)."}
-            )
-        body: dict[str, Any] = {"temp_dir": temp_dir.strip()}
-        if callback_url:
-            body["callback_url"] = callback_url.strip()
-        data = await _save_driver_config("admin/setting/set_123_open", body)
-        return f"123 Open configured. Server: {json.dumps(data, ensure_ascii=False)}"
-
     # ─────────────────────────── Users (write) ────────────────────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE)
     async def create_user(
         username: str,
         password: str = "",
@@ -1030,7 +880,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         await client.request("POST", "admin/user/create", json=body)
         return f"User created: {username} (role={_ID_TO_ROLE.get(role_id, role_id)}, base_path={base_path})"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def update_user(
         user_id: int,
         password: str = "",
@@ -1077,7 +927,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
 
     # ─────────────────────── Storage (write) ──────────────────────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE)
     async def create_storage(
         mount_path: str,
         driver: str,
@@ -1154,7 +1004,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
             raise
         return f"Storage created: {driver} at {mount_path}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def update_storage(
         storage_id: int,
         mount_path: str = "",
@@ -1219,7 +1069,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         await client.request("POST", "admin/storage/update", json=body)
         return f"Storage updated: id={storage_id} (mount {body.get('mount_path')})"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def delete_storage(storage_id: int, confirm: bool = False) -> str:
         """Delete a storage backend and its configuration (Admin only).
 
@@ -1239,7 +1089,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         await client.request("POST", "admin/storage/delete", params={"id": storage_id})
         return f"Storage deleted: id={storage_id}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE_IDEMPOTENT)
     async def enable_storage(storage_id: int, confirm: bool = False) -> str:
         """Enable and remount an existing storage backend (Admin only).
 
@@ -1257,7 +1107,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         await client.request("POST", "admin/storage/enable", params={"id": storage_id})
         return f"Storage enabled: id={storage_id}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def disable_storage(storage_id: int, confirm: bool = False) -> str:
         """Disable a storage backend without deleting it (Admin only).
 
@@ -1277,7 +1127,7 @@ def register_admin_tools(mcp: FastMCP) -> None:
         await client.request("POST", "admin/storage/disable", params={"id": storage_id})
         return f"Storage disabled: id={storage_id}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE_IDEMPOTENT)
     async def load_all_storages(confirm: bool = False) -> str:
         """Reload/mount every enabled storage backend (Admin only).
 
@@ -1299,79 +1149,92 @@ def register_admin_tools(mcp: FastMCP) -> None:
 
     # ─────────────────── Driver / download clients (write) ────────────────
 
-    @mcp.tool()
-    async def set_aria2(uri: str = "", secret: str = "", confirm: bool = False) -> str:
-        """Configure the aria2 offline-download client (Admin only).
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
+    async def configure_download_client(
+        provider: str,
+        temp_dir: str = "",
+        uri: str = "",
+        secret: str = "",
+        url: str = "",
+        seedtime: str = "",
+        callback_url: str = "",
+        confirm: bool = False,
+    ) -> str:
+        """Configure an offline-download client (Admin only).
+
+        Supports all OpenList offline-download backends in one tool:
+          - aria2: requires `uri`, optional `secret`
+          - qbittorrent (alias: qbit): requires `url`, optional `seedtime`
+          - transmission: requires `uri`, optional `seedtime`
+          - 123_open: requires `temp_dir`, optional `callback_url`
+          - 115, 115_open, 123_pan, pikpak, thunder, thunderx,
+            thunder_browser, guangyapan: require `temp_dir`
 
         Args:
-            uri: aria2 RPC endpoint, e.g. "http://127.0.0.1:6800/jsonrpc".
+            provider: Download client name (see list above).
+            temp_dir: Server-side temporary download folder (for cloud-drive providers).
+            uri: RPC endpoint URI (aria2 / transmission).
             secret: Optional aria2 RPC secret token.
-            confirm: Must be true to actually save. Defaults to false.
-
-        Returns:
-            Server response (usually the aria2 version) or error.
-        """
-        if not confirm:
-            return "⚠️ aria2 not configured. Re-run with confirm=true to save."
-        enforce_writable("set_aria2")
-        if not uri.strip():
-            return json.dumps(
-                {"ok": False, "error": "uri is required (e.g. http://127.0.0.1:6800/jsonrpc)."}
-            )
-        data = await _save_driver_config(
-            "admin/setting/set_aria2", {"uri": uri.strip(), "secret": secret}
-        )
-        return f"aria2 configured. Server: {json.dumps(data, ensure_ascii=False)}"
-
-    @mcp.tool()
-    async def set_qbittorrent(url: str = "", seedtime: str = "", confirm: bool = False) -> str:
-        """Configure the qBittorrent offline-download client (Admin only).
-
-        Args:
-            url: qBittorrent WebUI URL, e.g. "http://127.0.0.1:8080".
-            seedtime: Seed time in minutes (0 = unlimited).
+            url: qBittorrent WebUI URL.
+            seedtime: Seed time in minutes for qbittorrent / transmission (0 = unlimited).
+            callback_url: Optional upload callback URL (123_open only).
             confirm: Must be true to actually save. Defaults to false.
 
         Returns:
             Confirmation or error message.
         """
-        if not confirm:
-            return "⚠️ qBittorrent not configured. Re-run with confirm=true to save."
-        enforce_writable("set_qbittorrent")
-        if not url.strip():
-            return json.dumps(
-                {"ok": False, "error": "url is required (e.g. http://127.0.0.1:8080)."}
-            )
-        data = await _save_driver_config(
-            "admin/setting/set_qbit", {"url": url.strip(), "seedtime": seedtime}
-        )
-        return f"qBittorrent configured. Server: {json.dumps(data, ensure_ascii=False)}"
-
-    @mcp.tool()
-    async def set_transmission(uri: str = "", seedtime: str = "", confirm: bool = False) -> str:
-        """Configure the Transmission offline-download client (Admin only).
-
-        Args:
-            uri: Transmission RPC URI, e.g. "http://127.0.0.1:9091/transmission/rpc".
-            seedtime: Seed time in minutes (0 = unlimited).
-            confirm: Must be true to actually save. Defaults to false.
-
-        Returns:
-            Confirmation or error message.
-        """
-        if not confirm:
-            return "⚠️ Transmission not configured. Re-run with confirm=true to save."
-        enforce_writable("set_transmission")
-        if not uri.strip():
+        key = provider.strip().lower()
+        key = _DOWNLOAD_CLIENT_ALIASES.get(key, key)
+        spec = _DOWNLOAD_CLIENT_SPECS.get(key)
+        if spec is None:
+            supported = ", ".join(sorted(_DOWNLOAD_CLIENT_SPECS))
             return json.dumps(
                 {
                     "ok": False,
-                    "error": "uri is required (e.g. http://127.0.0.1:9091/transmission/rpc).",
-                }
+                    "error": f"Unsupported provider {provider!r}. Supported values: {supported}",
+                },
+                ensure_ascii=False,
             )
-        data = await _save_driver_config(
-            "admin/setting/set_transmission", {"uri": uri.strip(), "seedtime": seedtime}
-        )
-        return f"Transmission configured. Server: {json.dumps(data, ensure_ascii=False)}"
 
-    # (temp_dir-style setters are defined explicitly below for unique tool names)
+        display = spec["display"]
+        if not confirm:
+            return f"⚠️ {display} not configured. Re-run with confirm=true to save."
+        enforce_writable(f"configure_download_client ({key})")
+
+        kind = spec["kind"]
+        body: dict[str, Any]
+        if kind == "uri_secret":
+            if not uri.strip():
+                return json.dumps(
+                    {"ok": False, "error": "uri is required (e.g. http://127.0.0.1:6800/jsonrpc)."}
+                )
+            body = {"uri": uri.strip(), "secret": secret}
+        elif kind == "url_seedtime":
+            if not url.strip():
+                return json.dumps(
+                    {"ok": False, "error": "url is required (e.g. http://127.0.0.1:8080)."}
+                )
+            body = {"url": url.strip(), "seedtime": seedtime}
+        elif kind == "uri_seedtime":
+            if not uri.strip():
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": "uri is required (e.g. http://127.0.0.1:9091/transmission/rpc).",
+                    }
+                )
+            body = {"uri": uri.strip(), "seedtime": seedtime}
+        else:
+            if not temp_dir.strip():
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": "temp_dir is required (server-side download temp folder).",
+                    }
+                )
+            body = {"temp_dir": temp_dir.strip()}
+            if kind == "temp_dir_callback" and callback_url:
+                body["callback_url"] = callback_url.strip()
+
+        data = await _save_driver_config(spec["endpoint"], body)
+        return f"{display} configured. Server: {json.dumps(data, ensure_ascii=False)}"

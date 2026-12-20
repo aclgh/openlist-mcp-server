@@ -233,6 +233,18 @@ async def test_update_search_index_no_paths(admin_tools) -> None:
 
 
 @pytest.mark.asyncio
+async def test_update_search_index_respects_allowed_paths(admin_tools, monkeypatch) -> None:
+    tools, client = admin_tools
+    monkeypatch.setenv("OPENLIST_ALLOWED_PATHS", "/safe")
+    monkeypatch.setattr("openlist_mcp.config._config", None)
+
+    with pytest.raises(PermissionError, match="outside OPENLIST_ALLOWED_PATHS"):
+        await tools["update_search_index"](paths=["/safe/a", "/private/b"], confirm=True)
+
+    assert client.requests == []
+
+
+@pytest.mark.asyncio
 async def test_stop_indexing_requires_confirm(admin_tools) -> None:
     tools, client = admin_tools
 
@@ -555,6 +567,18 @@ async def test_start_manual_scan_omits_zero_limit(admin_tools) -> None:
 
 
 @pytest.mark.asyncio
+async def test_start_manual_scan_respects_allowed_paths(admin_tools, monkeypatch) -> None:
+    tools, client = admin_tools
+    monkeypatch.setenv("OPENLIST_ALLOWED_PATHS", "/safe")
+    monkeypatch.setattr("openlist_mcp.config._config", None)
+
+    with pytest.raises(PermissionError, match="outside OPENLIST_ALLOWED_PATHS"):
+        await tools["start_manual_scan"]("/private", confirm=True)
+
+    assert client.requests == []
+
+
+@pytest.mark.asyncio
 async def test_stop_manual_scan_requires_confirm(admin_tools) -> None:
     tools, client = admin_tools
 
@@ -745,10 +769,12 @@ async def test_storage_write_tools_respect_readonly(admin_tools, monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_set_aria2_posts_uri_and_secret(admin_tools) -> None:
+async def test_configure_download_client_aria2(admin_tools) -> None:
     tools, client = admin_tools
 
-    result = await tools["set_aria2"]("http://127.0.0.1:6800/jsonrpc", "tok", confirm=True)
+    result = await tools["configure_download_client"](
+        "aria2", uri="http://127.0.0.1:6800/jsonrpc", secret="tok", confirm=True
+    )
 
     assert "aria2 configured" in result
     assert client.requests == [
@@ -761,21 +787,22 @@ async def test_set_aria2_posts_uri_and_secret(admin_tools) -> None:
 
 
 @pytest.mark.asyncio
-async def test_set_aria2_requires_uri(admin_tools) -> None:
+async def test_configure_download_client_requires_uri(admin_tools) -> None:
     tools, client = admin_tools
 
-    result = await tools["set_aria2"](confirm=True)
+    result = await tools["configure_download_client"]("aria2", confirm=True)
 
     assert "uri is required" in result
     assert client.requests == []
 
 
 @pytest.mark.asyncio
-async def test_set_qbittorrent_posts_url_and_seedtime(admin_tools) -> None:
+async def test_configure_download_client_qbittorrent_and_alias(admin_tools) -> None:
     tools, client = admin_tools
 
-    result = await tools["set_qbittorrent"]("http://127.0.0.1:8080", "120", confirm=True)
-
+    result = await tools["configure_download_client"](
+        "qbittorrent", url="http://127.0.0.1:8080", seedtime="120", confirm=True
+    )
     assert "qBittorrent configured" in result
     assert client.requests == [
         (
@@ -785,12 +812,18 @@ async def test_set_qbittorrent_posts_url_and_seedtime(admin_tools) -> None:
         )
     ]
 
+    client.requests.clear()
+    await tools["configure_download_client"]("qbit", url="http://127.0.0.1:8080", confirm=True)
+    assert client.requests[0][1] == "admin/setting/set_qbit"
+
 
 @pytest.mark.asyncio
-async def test_set_transmission_posts_uri(admin_tools) -> None:
+async def test_configure_download_client_transmission(admin_tools) -> None:
     tools, client = admin_tools
 
-    result = await tools["set_transmission"]("http://127.0.0.1:9091/rpc", confirm=True)
+    result = await tools["configure_download_client"](
+        "transmission", uri="http://127.0.0.1:9091/rpc", confirm=True
+    )
 
     assert "Transmission configured" in result
     assert client.requests == [
@@ -803,30 +836,34 @@ async def test_set_transmission_posts_uri(admin_tools) -> None:
 
 
 @pytest.mark.asyncio
-async def test_temp_dir_setters_post_temp_dir(admin_tools) -> None:
+async def test_configure_download_client_temp_dir_providers(admin_tools) -> None:
     tools, client = admin_tools
     cases = [
-        ("set_115", "admin/setting/set_115", "115"),
-        ("set_115_open", "admin/setting/set_115_open", "115 Open"),
-        ("set_123_pan", "admin/setting/set_123_pan", "123 Pan"),
-        ("set_pikpak", "admin/setting/set_pikpak", "PikPak"),
-        ("set_thunder", "admin/setting/set_thunder", "Thunder"),
-        ("set_thunderx", "admin/setting/set_thunderx", "ThunderX"),
-        ("set_thunder_browser", "admin/setting/set_thunder_browser", "Thunder Browser"),
-        ("set_guangyapan", "admin/setting/set_guangyapan", "GuangYaPan"),
+        ("115", "admin/setting/set_115", "115"),
+        ("115_open", "admin/setting/set_115_open", "115 Open"),
+        ("123_pan", "admin/setting/set_123_pan", "123 Pan"),
+        ("pikpak", "admin/setting/set_pikpak", "PikPak"),
+        ("thunder", "admin/setting/set_thunder", "Thunder"),
+        ("thunderx", "admin/setting/set_thunderx", "ThunderX"),
+        ("thunder_browser", "admin/setting/set_thunder_browser", "Thunder Browser"),
+        ("guangyapan", "admin/setting/set_guangyapan", "GuangYaPan"),
     ]
-    for tool_name, endpoint, display in cases:
+    for provider, endpoint, display in cases:
         client.requests.clear()
-        result = await tools[tool_name]("/tmp/dl", confirm=True)
-        assert f"{display} configured" in result, tool_name
-        assert client.requests == [("POST", endpoint, {"json": {"temp_dir": "/tmp/dl"}})], tool_name
+        result = await tools["configure_download_client"](
+            provider, temp_dir="/tmp/dl", confirm=True
+        )
+        assert f"{display} configured" in result, provider
+        assert client.requests == [("POST", endpoint, {"json": {"temp_dir": "/tmp/dl"}})], provider
 
 
 @pytest.mark.asyncio
-async def test_set_123_open_posts_callback_url(admin_tools) -> None:
+async def test_configure_download_client_123_open_callback_url(admin_tools) -> None:
     tools, client = admin_tools
 
-    result = await tools["set_123_open"]("/tmp/dl", "https://cb.example/x", confirm=True)
+    result = await tools["configure_download_client"](
+        "123_open", temp_dir="/tmp/dl", callback_url="https://cb.example/x", confirm=True
+    )
 
     assert "123 Open configured" in result
     assert client.requests == [
@@ -839,14 +876,18 @@ async def test_set_123_open_posts_callback_url(admin_tools) -> None:
 
 
 @pytest.mark.asyncio
-async def test_driver_setters_require_confirm_and_temp_dir(admin_tools) -> None:
+async def test_configure_download_client_validates_provider_confirm_and_fields(admin_tools) -> None:
     tools, client = admin_tools
 
-    result = await tools["set_115"]("/tmp/dl", confirm=False)
+    result = await tools["configure_download_client"]("unknown_client", confirm=True)
+    assert "Unsupported provider" in result
+    assert client.requests == []
+
+    result = await tools["configure_download_client"]("115", temp_dir="/tmp/dl", confirm=False)
     assert "confirm=true" in result
     assert client.requests == []
 
-    result = await tools["set_pikpak"](confirm=True)
+    result = await tools["configure_download_client"]("pikpak", confirm=True)
     assert "temp_dir is required" in result
     assert client.requests == []
 

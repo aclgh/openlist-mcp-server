@@ -91,7 +91,7 @@ class TestGroupCount:
 
     def test_known_group(self) -> None:
         assert group_count("fs") > 0
-        assert group_count("auth") == 6
+        assert group_count("auth") == 5
 
     def test_unknown_group(self) -> None:
         assert group_count("nonexistent") == 0
