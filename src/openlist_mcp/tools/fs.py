@@ -2,14 +2,32 @@
 
 from __future__ import annotations
 
+import codecs
+import contextlib
 import json
 import posixpath
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import urlparse
 
-from .._compat import FastMCP
+import httpx
+
+from .._compat import (
+    ADDITIVE,
+    ADDITIVE_IDEMPOTENT,
+    DESTRUCTIVE,
+    DESTRUCTIVE_IDEMPOTENT,
+    READ_ONLY,
+    READ_ONLY_EXTERNAL,
+    FastMCP,
+)
 from ..client import OpenListError, get_client
+from ..config import get_config
 from . import (
     _human_size,
+    _is_dir_item,
     _list_items,
+    _reject_internal_url,
     enforce_path_allowed,
     enforce_writable,
     normalize_names,
@@ -17,16 +35,169 @@ from . import (
     validate_pagination,
 )
 
+# Hard byte ceiling for content_preview streaming so a server ignoring Range cannot OOM.
+_MAX_PREVIEW_BYTES = 10 * 1024 * 1024  # 10 MiB
+
+
+def _default_port(scheme: str) -> int | None:
+    if scheme == "http":
+        return 80
+    if scheme == "https":
+        return 443
+    return None
+
+
+def _is_same_host_as_base(url: str, base_url: str) -> bool:
+    """Return True if url targets the same host and port as the configured OpenList server."""
+    parsed = urlparse(url)
+    base = urlparse(base_url)
+    if not parsed.hostname or not base.hostname:
+        return False
+    p_port = parsed.port or _default_port(parsed.scheme.lower())
+    b_port = base.port or _default_port(base.scheme.lower())
+    return parsed.hostname.lower() == base.hostname.lower() and p_port == b_port
+
+
+async def _validate_preview_url(url: str, base_url: str) -> None:
+    """Validate scheme and enforce SSRF protection for content_preview URLs.
+
+    Allows URLs pointing to the user-configured OpenList server itself (so local/LAN
+    OpenList deployments work), while blocking private/internal targets elsewhere.
+    """
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError(
+            f"Unsupported URL scheme '{parsed.scheme}' for content preview. "
+            "Only http and https URLs are allowed."
+        )
+    if _is_same_host_as_base(url, base_url):
+        return
+    await _reject_internal_url(url)
+
+
+def _extract_http_headers(raw_header: Any) -> dict[str, str]:
+    """Extract HTTP request headers from an OpenList fs/get or fs/link `header` field.
+
+    OpenList's fs/get returns a meta HTML string in `header` on some endpoints while
+    fs/link (and storage drivers returning link headers) return a dict mapping header
+    names to string or list[str] values. Plain HTML/non-JSON strings are safely ignored.
+    """
+    parsed_obj: Any = raw_header
+    if isinstance(raw_header, str):
+        stripped = raw_header.strip()
+        if not stripped.startswith("{"):
+            return {}
+        try:
+            parsed_obj = json.loads(stripped)
+        except ValueError:
+            return {}
+
+    if not isinstance(parsed_obj, dict):
+        return {}
+
+    headers: dict[str, str] = {}
+    for key, value in parsed_obj.items():
+        if not isinstance(key, str) or not key.strip():
+            continue
+        if isinstance(value, list):
+            joined = ", ".join(str(v) for v in value if v is not None and str(v))
+            if joined:
+                headers[key] = joined
+        elif isinstance(value, str) and value:
+            headers[key] = value
+    return headers
+
+
+def _build_preview_headers(extra_headers: dict[str, str], max_bytes: int) -> dict[str, str]:
+    """Merge upstream download headers with our Range header (without duplicate Range keys)."""
+    headers = {k: v for k, v in extra_headers.items() if k.lower() != "range"}
+    headers["Range"] = f"bytes=0-{max_bytes}"
+    return headers
+
+
+async def _stream_preview(
+    url: str,
+    headers: dict[str, str],
+    max_bytes: int,
+    base_url: str,
+) -> tuple[int, bytes, bool]:
+    """Stream up to max_bytes from url with redirect following and per-hop SSRF checks.
+
+    Returns:
+        Tuple of (status_code, content_bytes, was_truncated).
+    """
+    await _validate_preview_url(url, base_url)
+
+    async def _check_request(request: httpx.Request) -> None:
+        await _validate_preview_url(str(request.url), base_url)
+
+    async with (
+        httpx.AsyncClient(
+            timeout=15,
+            follow_redirects=True,
+            event_hooks={"request": [_check_request]},
+        ) as hc,
+        hc.stream("GET", url, headers=headers) as resp,
+    ):
+        if resp.status_code < 200 or resp.status_code >= 300:
+            return resp.status_code, b"", False
+
+        buf = bytearray()
+        truncated = False
+        async for chunk in resp.aiter_bytes():
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                del buf[max_bytes:]
+                truncated = True
+                break
+
+        if not truncated and resp.status_code == 206:
+            content_range = resp.headers.get("content-range", "")
+            if "/" in content_range:
+                total_part = content_range.rsplit("/", 1)[1].strip()
+                if total_part.isdigit() and int(total_part) > len(buf):
+                    truncated = True
+
+        return resp.status_code, bytes(buf), truncated
+
+
+def _parse_iso_timestamp(value: str) -> datetime | None:
+    """Parse an ISO 8601 / RFC 3339 timestamp string into a UTC-aware datetime."""
+    if not value or not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _needs_file_update(src_info: dict, dst_info: dict) -> bool:
+    """Return True if a file in dst differs in size or is older than src."""
+    if src_info.get("size", 0) != dst_info.get("size", 0):
+        return True
+    src_mtime = _parse_iso_timestamp(src_info.get("modified", ""))
+    dst_mtime = _parse_iso_timestamp(dst_info.get("modified", ""))
+    return bool(src_mtime and dst_mtime and src_mtime > dst_mtime)
+
 
 def register_fs_tools(mcp: FastMCP) -> None:
     """Register file system operation MCP tools."""
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def list_files(
         path: str = "/",
         page: int = 1,
         per_page: int = 50,
         password: str = "",
+        refresh: bool = False,
     ) -> str:
         """List files and folders in a directory on OpenList.
 
@@ -35,6 +206,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
             page: Page number for pagination. Defaults to 1.
             per_page: Number of items per page (max 200). Defaults to 50.
             password: Password if the directory is password-protected. Defaults to "".
+            refresh: Force refresh directory cache from the storage backend. Defaults to False.
 
         Returns:
             JSON string containing file list with name, size, type, modified time, etc.
@@ -50,11 +222,12 @@ def register_fs_tools(mcp: FastMCP) -> None:
                 "page": page,
                 "per_page": per_page,
                 "password": password,
+                "refresh": refresh,
             },
         )
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def list_dirs(
         path: str = "/",
         password: str = "",
@@ -86,7 +259,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
         )
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_file_info(
         path: str,
         password: str = "",
@@ -112,7 +285,136 @@ def register_fs_tools(mcp: FastMCP) -> None:
         )
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY_EXTERNAL)
+    async def content_preview(
+        path: str,
+        max_chars: int = 5000,
+        password: str = "",
+    ) -> str:
+        """Preview the first portion of a text file's content.
+
+        Useful for quickly inspecting log files, CSV data, source code,
+        configuration files, or other text-based files without downloading
+        the entire file. Fetches the raw content via download URL.
+
+        For binary files or very large files, the preview may be truncated.
+
+        Args:
+            path: Full path to the file to preview.
+            max_chars: Maximum number of characters to return. Defaults to 5000.
+            password: Password if the path is password-protected.
+
+        Returns:
+            The file content preview as plain text, or an error message.
+        """
+        enforce_path_allowed(path)
+        if max_chars < 1:
+            raise ValueError("max_chars must be greater than or equal to 1")
+        config = get_config()
+        client = await get_client()
+
+        # Get the file info to find raw_url (and any driver-supplied HTTP headers)
+        data = await client.request(
+            "POST",
+            "fs/get",
+            json={"path": path, "password": password},
+        )
+        raw_url = data.get("raw_url", "") if isinstance(data, dict) else ""
+
+        if not raw_url:
+            return json.dumps(
+                {"ok": False, "error": "No download URL available for this file."},
+                ensure_ascii=False,
+            )
+
+        max_bytes = min(max_chars * 4, _MAX_PREVIEW_BYTES)
+        extra_headers = _extract_http_headers(
+            data.get("header") if isinstance(data, dict) else None
+        )
+        request_headers = _build_preview_headers(extra_headers, max_bytes)
+
+        try:
+            status_code, content_bytes, stream_truncated = await _stream_preview(
+                raw_url, request_headers, max_bytes, config.base_url
+            )
+            # If the storage driver requires custom headers (e.g. User-Agent/Referer)
+            # not returned by fs/get, try admin fs/link as a best-effort fallback on 403.
+            if status_code == 403 and not extra_headers:
+                link_data: Any = None
+                with contextlib.suppress(Exception):
+                    link_data = await client.request("POST", "fs/link", json={"path": path})
+                if isinstance(link_data, dict):
+                    link_headers = _extract_http_headers(link_data.get("header"))
+                    link_url = link_data.get("url") or raw_url
+                    if link_headers or link_url != raw_url:
+                        status_code, content_bytes, stream_truncated = await _stream_preview(
+                            link_url,
+                            _build_preview_headers(link_headers, max_bytes),
+                            max_bytes,
+                            config.base_url,
+                        )
+        except httpx.HTTPError as e:
+            return json.dumps(
+                {"ok": False, "error": f"Failed to fetch content: {e}"},
+                ensure_ascii=False,
+            )
+
+        if status_code < 200 or status_code >= 300:
+            return json.dumps(
+                {"ok": False, "error": f"Failed to fetch content: HTTP {status_code}"},
+                ensure_ascii=False,
+            )
+
+        if b"\x00" in content_bytes:
+            return json.dumps(
+                {"ok": False, "error": "File is binary — cannot preview as text."},
+                ensure_ascii=False,
+            )
+
+        # Decode as UTF-8 first (using an incremental decoder when truncated so a split
+        # trailing multi-byte sequence does not cause fallback to latin-1 mojibake).
+        try:
+            decoder = codecs.getincrementaldecoder("utf-8")("strict")
+            text = decoder.decode(content_bytes, final=not stream_truncated)
+        except UnicodeDecodeError:
+            text = content_bytes.decode("latin-1")
+
+        # Truncate
+        if len(text) > max_chars:
+            text = text[:max_chars] + "\n... (truncated)"
+        elif stream_truncated:
+            text = text + "\n... (truncated)"
+
+        # Wrap in a code block for readability
+        ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+        lang_map = {
+            "py": "python",
+            "js": "javascript",
+            "ts": "typescript",
+            "html": "html",
+            "css": "css",
+            "json": "json",
+            "xml": "xml",
+            "yaml": "yaml",
+            "yml": "yaml",
+            "md": "markdown",
+            "sh": "bash",
+            "bash": "bash",
+            "csv": "csv",
+            "txt": "text",
+        }
+        lang = lang_map.get(ext, "")
+
+        result = {
+            "path": path,
+            "total_bytes": len(content_bytes),
+            "preview_chars": len(text),
+            "preview": text,
+            "language": lang,
+        }
+        return json.dumps(result, indent=2, ensure_ascii=False)
+
+    @mcp.tool(annotations=READ_ONLY)
     async def search_files(
         parent: str = "/",
         keywords: str = "",
@@ -151,7 +453,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
         )
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE_IDEMPOTENT)
     async def create_folder(
         path: str,
     ) -> str:
@@ -173,7 +475,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
         )
         return f"Folder created successfully: {path}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def rename(
         path: str,
         name: str,
@@ -198,7 +500,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
         )
         return f"Renamed successfully: {path} -> {name}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE)
     async def batch_rename(
         src_dir: str,
         rename_objects: list[dict[str, str]],
@@ -238,7 +540,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
             return f"Batch rename result: {json.dumps(data, ensure_ascii=False)}"
         return f"Batch renamed successfully in {src_dir}: {normalized_objects}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE)
     async def regex_rename(
         src_dir: str,
         src_name_regex: str,
@@ -286,7 +588,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
             return f"Regex rename result: {json.dumps(data, ensure_ascii=False)}"
         return f"Regex rename completed in {src_dir}: {src_name_regex} -> {new_name_regex}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE)
     async def copy(
         src_dir: str,
         dst_dir: str,
@@ -323,7 +625,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
             return f"Copy task created: {json.dumps(data, ensure_ascii=False)}"
         return f"Copied successfully: {name_list} -> {dst_dir}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE)
     async def move(
         src_dir: str,
         dst_dir: str,
@@ -360,7 +662,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
             return f"Move task created: {json.dumps(data, ensure_ascii=False)}"
         return f"Moved successfully: {name_list} -> {dst_dir}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE)
     async def remove(
         directory: str,
         names: list[str] | str,
@@ -392,7 +694,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
         )
         return f"Deleted successfully: {name_list} from {directory}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def remove_empty_dirs(
         src_dir: str,
         confirm: bool = False,
@@ -426,7 +728,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
             return f"Empty directory removal result: {json.dumps(data, ensure_ascii=False)}"
         return f"Empty directories removed successfully under: {src_dir}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE)
     async def recursive_move(
         src_dir: str,
         dst_dir: str,
@@ -507,7 +809,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
                 )
             return f"Recursive move completed (move+rename): {src_dir} -> {dst_dir}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def tree(
         path: str = "/",
         max_depth: int = 3,
@@ -541,22 +843,17 @@ def register_fs_tools(mcp: FastMCP) -> None:
             seen.add(dir_path)
 
             try:
-                items = await _list_items(client, dir_path, password)
-                if not items:
-                    lines.append(f"{prefix}  (error listing)")
-                    return
+                items = await _list_items(client, dir_path, password, raise_on_error=True)
             except Exception:
                 lines.append(f"{prefix}  (error listing)")
                 return
 
+            if not items:
+                return
+
             # Separate dirs and files, sort alphabetically
-            dirs = sorted(
-                [i for i in items if i.get("type") in (1, "dir", "folder")], key=lambda x: x["name"]
-            )
-            files = sorted(
-                [i for i in items if i.get("type") not in (1, "dir", "folder")],
-                key=lambda x: x["name"],
-            )
+            dirs = sorted([i for i in items if _is_dir_item(i)], key=lambda x: x["name"])
+            files = sorted([i for i in items if not _is_dir_item(i)], key=lambda x: x["name"])
             entries = dirs + files
 
             for idx, entry in enumerate(entries):
@@ -565,8 +862,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
                 sub_prefix = prefix + ("    " if is_last else "│   ")
                 name = entry["name"]
                 size = entry.get("size", 0)
-                typ = entry.get("type", "")
-                is_dir = typ in (1, "dir", "folder")
+                is_dir = _is_dir_item(entry)
 
                 if is_dir:
                     lines.append(f"{prefix}{connector}📁 {name}/")
@@ -582,7 +878,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
 
         return "\n".join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def disk_usage(
         path: str = "/",
         password: str = "",
@@ -625,8 +921,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
             for item in items:
                 name = item["name"]
                 size = item.get("size", 0) or 0
-                typ = item.get("type", "")
-                is_dir = typ in (1, "dir", "folder")
+                is_dir = _is_dir_item(item)
                 ext = ""
 
                 if is_dir:
@@ -671,7 +966,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
         }
         return json.dumps(result, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE)
     async def mirror(
         src_dir: str,
         dst_dir: str,
@@ -711,38 +1006,32 @@ def register_fs_tools(mcp: FastMCP) -> None:
         client = await get_client()
 
         async def _list_tree(path: str) -> dict[str, dict]:
-            """Recursively list files, returning {relative_path: info}."""
+            """Recursively list all pages of files, returning {relative_path: info}."""
             result: dict[str, dict] = {}
-            seen = set()
+            seen: set[str] = set()
 
             async def _walk(dir_path: str, rel_prefix: str = "") -> None:
-                if dir_path in seen:
+                norm_dir = dir_path.rstrip("/") or "/"
+                if norm_dir in seen:
                     return
-                seen.add(dir_path)
-                try:
-                    data = await client.request(
-                        "POST",
-                        "fs/list",
-                        json={"path": dir_path, "page": 1, "per_page": 200, "password": password},
-                    )
-                except Exception:
-                    return
-                items = data.get("content", data.get("value", []))
-                if not isinstance(items, list):
-                    items = []
+                seen.add(norm_dir)
+                # Propagate errors so mirror never acts on a truncated tree snapshot
+                # (which could otherwise cause false deletions in mode="mirror").
+                items = await _list_items(client, norm_dir, password, raise_on_error=True)
                 for item in items:
                     name = item["name"]
-                    typ = item.get("type", "")
-                    is_dir = typ in (1, "dir", "folder")
+                    is_dir = _is_dir_item(item)
                     rel = f"{rel_prefix}{name}" + ("/" if is_dir else "")
                     if is_dir:
                         result[rel] = {"type": "dir", "name": name}
-                        await _walk(f"{dir_path.rstrip('/')}/{name}", f"{rel_prefix}{name}/")
+                        sub_dir = f"{norm_dir.rstrip('/')}/{name}"
+                        await _walk(sub_dir, f"{rel_prefix}{name}/")
                     else:
                         result[rel] = {
                             "type": "file",
                             "name": name,
-                            "size": item.get("size", 0),
+                            "size": item.get("size", 0) or 0,
+                            "modified": item.get("modified", "") or "",
                         }
 
             await _walk(path)
@@ -758,20 +1047,36 @@ def register_fs_tools(mcp: FastMCP) -> None:
         else:
             copy_src_dir, copy_dst_dir = src_dir, dst_dir
 
-        to_copy = []
-        to_delete = []
+        to_copy: list[str] = []
+        to_update: list[str] = []
+        to_delete: list[str] = []
 
         for rel, info in src_files.items():
-            if info["type"] == "file" and rel not in dst_files:
+            if info["type"] == "dir":
+                if rel not in dst_files:
+                    to_copy.append(rel)
+            elif rel not in dst_files:
                 to_copy.append(rel)
-            if info["type"] == "dir" and rel not in dst_files:
+            elif dst_files[rel].get("type") == "file" and _needs_file_update(info, dst_files[rel]):
                 to_copy.append(rel)
+                to_update.append(rel)
 
         if mode == "mirror":
             for rel in dst_files:
                 if rel not in src_files:
                     to_delete.append(rel)
-        to_copy.sort(key=lambda x: (0, x) if x.endswith("/") else (1, x))
+
+        # Create parent directories before nested directories and files.
+        to_copy.sort(
+            key=lambda x: (
+                (0, x.rstrip("/").count("/"), x) if x.endswith("/") else (1, x.count("/"), x)
+            )
+        )
+        # Delete deepest paths first, and files before directories at the same depth,
+        # so children are always removed before their parent directories.
+        to_delete.sort(
+            key=lambda x: (-x.rstrip("/").count("/"), 1 if x.endswith("/") else 0, x.rstrip("/"))
+        )
 
         report = {
             "src_dir": src_dir,
@@ -781,6 +1086,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
             "src_files_total": len(src_files),
             "dst_files_total": len(dst_files),
             "files_to_copy": len(to_copy),
+            "files_to_update": len(to_update),
             "files_to_delete": len(to_delete),
             "copy_list": to_copy[:20],
             "delete_list": to_delete[:20],
@@ -794,18 +1100,20 @@ def register_fs_tools(mcp: FastMCP) -> None:
         copied = 0
         deleted = 0
         errors = []
+        clean_src_base = copy_src_dir.rstrip("/")
+        clean_dst_base = copy_dst_dir.rstrip("/")
 
         for rel in to_copy:
             try:
-                src_path = f"{copy_src_dir.rstrip('/')}/{rel}"
+                src_path = f"{clean_src_base}/{rel}"
                 if rel.endswith("/"):
                     # Create directory
-                    dst_path = f"{copy_dst_dir.rstrip('/')}/{rel.rstrip('/')}"
+                    dst_path = f"{clean_dst_base}/{rel.rstrip('/')}"
                     await client.request("POST", "fs/mkdir", json={"path": dst_path})
                 else:
                     # Copy file
                     parent = posixpath.dirname(rel.rstrip("/"))
-                    dst_parent = f"{copy_dst_dir.rstrip('/')}/{parent}" if parent else copy_dst_dir
+                    dst_parent = f"{clean_dst_base}/{parent}" if parent else (clean_dst_base or "/")
                     file_name = posixpath.basename(rel)
                     await client.request(
                         "POST",
@@ -822,7 +1130,7 @@ def register_fs_tools(mcp: FastMCP) -> None:
 
         for rel in to_delete:
             try:
-                dir_path = posixpath.dirname(f"{copy_dst_dir.rstrip('/')}/{rel.rstrip('/')}")
+                dir_path = posixpath.dirname(f"{clean_dst_base}/{rel.rstrip('/')}")
                 name = posixpath.basename(rel.rstrip("/"))
                 await client.request(
                     "POST",

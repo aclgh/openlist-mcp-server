@@ -1,9 +1,71 @@
 """OpenList MCP Tools package."""
 
+import asyncio
+import ipaddress
 import posixpath
 from typing import Any
+from urllib.parse import urlparse
 
 from ..config import get_config
+
+# Internal IP ranges that should be blocked for SSRF prevention.
+_PRIVATE_NETWORKS = [
+    ipaddress.ip_network("127.0.0.0/8"),  # loopback
+    ipaddress.ip_network("10.0.0.0/8"),  # RFC 1918
+    ipaddress.ip_network("172.16.0.0/12"),  # RFC 1918
+    ipaddress.ip_network("192.168.0.0/16"),  # RFC 1918
+    ipaddress.ip_network("169.254.0.0/16"),  # link-local
+    ipaddress.ip_network("::1/128"),  # IPv6 loopback
+    ipaddress.ip_network("fc00::/7"),  # IPv6 unique-local
+    ipaddress.ip_network("fe80::/10"),  # IPv6 link-local
+]
+
+
+def _is_private_ip(ip_str: str) -> bool:
+    """Check if an IP address string belongs to a private/internal network."""
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr.is_unspecified or any(addr in network for network in _PRIVATE_NETWORKS)
+
+
+async def _reject_internal_url(url: str) -> None:
+    """Reject URLs that resolve to internal/private IP addresses (SSRF prevention)."""
+    parsed = urlparse(url)
+    host = parsed.hostname
+    if not host:
+        raise ValueError(f"URL has no hostname: {url}")
+
+    # Direct IP check first (no DNS lookup needed)
+    try:
+        ipaddress.ip_address(host)
+        if _is_private_ip(host):
+            raise ValueError(
+                f"URL points to a private/internal IP address ({host}), "
+                "which is not allowed for security reasons."
+            )
+        return
+    except ValueError:
+        pass
+
+    try:
+        addrinfo = await asyncio.get_running_loop().getaddrinfo(host, None)
+    except OSError as exc:
+        raise ValueError(
+            f"Cannot resolve hostname '{host}' for SSRF check: {exc}. "
+            f"If this is a valid external host, try again or use a direct IP URL."
+        ) from exc
+
+    for info in addrinfo:
+        ip_str = str(info[4][0])
+        if _is_private_ip(ip_str):
+            raise ValueError(
+                f"URL resolves to a private/internal IP address ({ip_str}), "
+                "which is not allowed for security reasons."
+            )
 
 
 def validate_path(path: str) -> None:
@@ -12,7 +74,8 @@ def validate_path(path: str) -> None:
     Rejects paths with '..' as a path component to prevent directory traversal.
     Unlike a simple substring match, this only rejects '..' when it appears
     as a standalone component between separators, allowing legitimate names
-    like 'backup..2024.tar.gz' or '/foo.v2/bar'.
+    like 'backup..2024.tar.gz' or '/foo.v2/bar'. A single trailing slash on
+    directory paths (e.g. '/downloads/') is accepted.
     """
     if not path:
         raise ValueError("Path must not be empty")
@@ -24,11 +87,21 @@ def validate_path(path: str) -> None:
     if ".." in parts:
         raise ValueError(f"Path must not contain directory traversal: {path}")
 
-    # OpenList paths are URL/POSIX-style paths, even when the MCP server runs on Windows.
-    normalized = posixpath.normpath(normalized_separators)
     if normalized_separators == "/":
         return
-    if normalized_separators != normalized:
+
+    if "//" in normalized_separators:
+        raise ValueError(f"Path must not contain unsafe path components: {path}")
+
+    # Allow a single trailing slash (e.g. "/downloads/"), while still rejecting
+    # dot segments ("/foo/./bar", "/foo/.") and duplicate slashes.
+    candidate = (
+        normalized_separators[:-1] if normalized_separators.endswith("/") else normalized_separators
+    )
+
+    # OpenList paths are URL/POSIX-style paths, even when the MCP server runs on Windows.
+    normalized = posixpath.normpath(candidate)
+    if candidate != normalized:
         raise ValueError(f"Path must not contain unsafe path components: {path}")
 
 
@@ -88,18 +161,80 @@ def validate_pagination(page: int, per_page: int, max_per_page: int = 200) -> No
         raise ValueError(f"per_page must be between 1 and {max_per_page}")
 
 
-async def _list_items(client: Any, path: str, password: str = "") -> list[dict]:
-    """List items in a directory, returning parsed items or empty list on error."""
-    try:
-        data = await client.request(
-            "POST", "fs/list", json={"path": path, "page": 1, "per_page": 200, "password": password}
+_LIST_PAGE_SIZE = 200
+_MAX_LIST_PAGES = 500
+
+
+def _is_dir_item(item: dict[str, Any]) -> bool:
+    """Return True if an OpenList fs/list entry represents a directory."""
+    is_dir = item.get("is_dir")
+    if isinstance(is_dir, bool):
+        return is_dir
+    return item.get("type") in (1, "dir", "folder")
+
+
+async def _list_items(
+    client: Any,
+    path: str,
+    password: str = "",
+    *,
+    raise_on_error: bool = False,
+) -> list[dict[str, Any]]:
+    """List all items in a directory across all pages.
+
+    Args:
+        client: OpenListClient instance.
+        path: Directory path to list.
+        password: Password if the directory is protected.
+        raise_on_error: If True, propagate request errors or page-limit truncation
+            instead of returning partial/empty results.
+    """
+    all_items: list[dict[str, Any]] = []
+    page = 1
+
+    while page <= _MAX_LIST_PAGES:
+        try:
+            data = await client.request(
+                "POST",
+                "fs/list",
+                json={
+                    "path": path,
+                    "page": page,
+                    "per_page": _LIST_PAGE_SIZE,
+                    "password": password,
+                },
+            )
+        except Exception:
+            if raise_on_error:
+                raise
+            return all_items
+
+        if not isinstance(data, dict):
+            break
+
+        items = data.get("content")
+        if items is None:
+            items = data.get("value", [])
+        if not isinstance(items, list) or not items:
+            break
+
+        all_items.extend(items)
+
+        total = data.get("total")
+        if isinstance(total, int) and total >= 0:
+            if len(all_items) >= total:
+                return all_items
+        elif len(items) < _LIST_PAGE_SIZE:
+            return all_items
+
+        page += 1
+
+    if raise_on_error and page > _MAX_LIST_PAGES:
+        raise RuntimeError(
+            f"Directory listing for '{path}' exceeded safety limit of {_MAX_LIST_PAGES} pages."
         )
-        items = data.get("content", data.get("value", []))
-        if not isinstance(items, list):
-            items = []
-        return items
-    except Exception:
-        return []
+
+    return all_items
 
 
 def _human_size(size_bytes: int) -> str:

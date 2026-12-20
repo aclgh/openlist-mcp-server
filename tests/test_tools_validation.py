@@ -2,18 +2,55 @@
 
 import pytest
 
-from openlist_mcp.tools import normalize_names, validate_name, validate_pagination, validate_path
+from openlist_mcp.tools import (
+    enforce_path_allowed,
+    normalize_names,
+    validate_name,
+    validate_pagination,
+    validate_path,
+)
 
 
 class TestValidatePath:
     def test_accepts_openlist_paths(self) -> None:
-        for path in ["/", "/downloads", "/foo/bar", "relative/path", "backup..2024.tar.gz"]:
+        for path in [
+            "/",
+            "/downloads",
+            "/downloads/",
+            "/foo/bar",
+            "/foo/bar/",
+            "relative/path",
+            "relative/path/",
+            "backup..2024.tar.gz",
+            "/downloads\\",
+        ]:
             validate_path(path)
 
     def test_rejects_unsafe_path_components(self) -> None:
-        for path in ["", "/foo/../bar", "/foo/./bar", "/foo//bar", "/..", "../foo"]:
+        for path in [
+            "",
+            "//",
+            "//foo",
+            "/downloads//",
+            "/foo/../bar",
+            "/foo/./bar",
+            "/foo/./",
+            "/foo//bar",
+            "/..",
+            "../foo",
+        ]:
             with pytest.raises(ValueError):
                 validate_path(path)
+
+    def test_enforce_path_allowed_accepts_trailing_slash(self, monkeypatch) -> None:
+        monkeypatch.setenv("OPENLIST_URL", "https://openlist.example")
+        monkeypatch.setenv("OPENLIST_ALLOWED_PATHS", "/safe")
+        monkeypatch.setattr("openlist_mcp.config._config", None)
+
+        enforce_path_allowed("/safe/")
+        enforce_path_allowed("/safe/nested/")
+        with pytest.raises(PermissionError):
+            enforce_path_allowed("/safe2/")
 
 
 class TestValidateName:
