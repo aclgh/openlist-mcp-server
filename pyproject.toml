@@ -33,9 +33,9 @@ dev = [
 openlist-mcp = "openlist_mcp.server:main"
 
 [project.urls]
-Homepage = "https://github.com/hbestm/openlist-mcp-server"
-Repository = "https://github.com/hbestm/openlist-mcp-server"
-Issues = "https://github.com/hbestm/openlist-mcp-server/issues"
+Homepage = "https://github.com/aclgh/openlist-mcp-server"
+Repository = "https://github.com/aclgh/openlist-mcp-server"
+Issues = "https://github.com/aclgh/openlist-mcp-server/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/openlist_mcp"]

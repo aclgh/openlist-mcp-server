@@ -9,15 +9,15 @@
 OpenList MCP Server is a tool that lets AI agents manage files on an [OpenList](https://github.com/OpenListTeam/OpenList) instance. OpenList is a self-hosted file management platform that supports local storage, cloud drives (OneDrive, Google Drive, etc.), and more.
 
 <!-- BEGIN GENERATED: tool-groups -->
-**110 tools** in 7 groups — the same grouping `OPENLIST_SKILLS` selects from:
+**98 tools** in 7 groups — the same grouping `OPENLIST_SKILLS` selects from:
 
-- `auth` (6): `login`, `get_public_settings`, `list_my_ssh_keys`, `add_ssh_key`, `delete_ssh_key`, `update_current_user`
-- `fs` (16): `list_files`, `list_dirs`, `get_file_info`, `search_files`, `create_folder`, `rename`, `batch_rename`, `regex_rename`, `copy`, `move`, `remove`, `remove_empty_dirs`, `recursive_move`, `tree`, `disk_usage`, `mirror`
+- `auth` (5): `login`, `logout`, `get_me`, `get_public_settings`, `update_current_user`
+- `fs` (17): `list_files`, `list_dirs`, `get_file_info`, `content_preview`, `search_files`, `create_folder`, `rename`, `batch_rename`, `regex_rename`, `copy`, `move`, `remove`, `remove_empty_dirs`, `recursive_move`, `tree`, `disk_usage`, `mirror`
 - `transfer` (8): `get_download_url`, `upload_file`, `upload_file_multipart`, `upload_local_file`, `multipart_upload_local_file`, `multipart_upload_status`, `multipart_abort_upload`, `get_direct_upload_info`
 - `task` (11): `list_tasks`, `get_task_info`, `delete_task`, `retry_task`, `cancel_task`, `batch_cancel_tasks`, `batch_delete_tasks`, `batch_retry_tasks`, `clear_done_tasks`, `clear_succeeded_tasks`, `retry_failed_tasks`
-- `share` (8): `create_share`, `get_share_info`, `list_shares`, `update_share`, `cancel_share`, `delete_share`, `enable_share`, `disable_share`
-- `admin` (45): `list_storages`, `get_storage_info`, `create_storage`, `update_storage`, `delete_storage`, `enable_storage`, `disable_storage`, `load_all_storages`, `list_drivers`, `get_driver_info`, `list_drivers_detail`, `get_settings`, `get_setting`, `save_settings`, `delete_setting`, `set_aria2`, `set_qbittorrent`, `set_transmission`, `set_115`, `set_115_open`, `set_123_pan`, `set_123_open`, `set_pikpak`, `set_thunder`, `set_thunderx`, `set_thunder_browser`, `set_guangyapan`, `get_index_progress`, `build_search_index`, `update_search_index`, `stop_indexing`, `clear_search_index`, `list_users`, `get_user`, `create_user`, `update_user`, `list_metas`, `get_meta`, `create_meta`, `update_meta`, `delete_meta`, `reset_api_token`, `start_manual_scan`, `stop_manual_scan`, `get_manual_scan_progress`
-- `advanced` (16): `get_capabilities`, `offline_download`, `batch_download`, `find_duplicates`, `content_preview`, `get_archive_extensions`, `get_archive_meta`, `decompress_archive`, `list_archive_files`, `get_me`, `logout`, `list_download_tools`, `parse_torrent`, `torrent_upload_parse`, `generate_torrent`, `torrent_rapid_upload`
+- `share` (7): `create_share`, `get_share_info`, `list_shares`, `update_share`, `delete_share`, `enable_share`, `disable_share`
+- `admin` (34): `list_storages`, `get_storage_info`, `create_storage`, `update_storage`, `delete_storage`, `enable_storage`, `disable_storage`, `load_all_storages`, `list_drivers`, `get_driver_info`, `list_drivers_detail`, `get_settings`, `get_setting`, `save_settings`, `delete_setting`, `configure_download_client`, `get_index_progress`, `build_search_index`, `update_search_index`, `stop_indexing`, `clear_search_index`, `list_users`, `get_user`, `create_user`, `update_user`, `list_metas`, `get_meta`, `create_meta`, `update_meta`, `delete_meta`, `reset_api_token`, `start_manual_scan`, `stop_manual_scan`, `get_manual_scan_progress`
+- `advanced` (16): `get_capabilities`, `offline_download`, `batch_download`, `find_duplicates`, `get_archive_extensions`, `get_archive_meta`, `decompress_archive`, `list_archive_files`, `list_download_tools`, `list_my_ssh_keys`, `add_ssh_key`, `delete_ssh_key`, `parse_torrent`, `torrent_upload_parse`, `generate_torrent`, `torrent_rapid_upload`
 <!-- END GENERATED: tool-groups -->
 
 ---
@@ -35,14 +35,14 @@ Tell the user to follow these steps:
 
 ```bash
 # Option A: From GitHub
-git clone https://github.com/hbestm/openlist-mcp-server.git
+git clone https://github.com/aclgh/openlist-mcp-server.git
 cd openlist-mcp-server
 python3 -m venv venv
 source venv/bin/activate
 pip install -e .
 
 # Option B: From source archive
-# Download ZIP from https://github.com/hbestm/openlist-mcp-server
+# Download ZIP from https://github.com/aclgh/openlist-mcp-server
 unzip openlist-mcp-server-main.zip
 cd openlist-mcp-server-main
 pip install -e .
@@ -287,9 +287,6 @@ disable_share(share_id="abc123")
 # Re-enable a disabled share
 enable_share(share_id="abc123")
 
-# Cancel (disable) a share (alias for disable_share)
-cancel_share(share_id="abc123", confirm=True)
-
 # Permanently delete a share link
 delete_share(share_id="abc123", confirm=True)
 ```
@@ -399,8 +396,8 @@ add_ssh_key(title="my-laptop", public_key="ssh-rsa AAA...")
 delete_ssh_key(key_id=1, confirm=True)
 
 # Update current user (password or base path)
-update_current_user(old_password="current", password="newpassword")
-update_current_user(base_path="/restricted-path")
+update_current_user(old_password="current", password="newpassword", confirm=True)
+update_current_user(base_path="/restricted-path", confirm=True)
 ```
 
 ---

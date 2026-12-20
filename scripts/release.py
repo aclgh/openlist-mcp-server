@@ -41,7 +41,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REPO = "hbestm/openlist-mcp-server"
+REPO = "aclgh/openlist-mcp-server"
 API = f"https://api.github.com/repos/{REPO}"
 WORKFLOW_POLL_SECONDS = 15
 WORKFLOW_POLL_ATTEMPTS = 40

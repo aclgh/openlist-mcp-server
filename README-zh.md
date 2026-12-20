@@ -9,11 +9,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hbestm/openlist-mcp-server/releases/latest"><img src="https://img.shields.io/github/v/release/hbestm/openlist-mcp-server?sort=semver&label=release" alt="最新版本"></a>
-  <a href="https://github.com/hbestm/openlist-mcp-server/actions/workflows/ci.yml"><img src="https://github.com/hbestm/openlist-mcp-server/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/hbestm/openlist-mcp-server/blob/main/LICENSE"><img src="https://img.shields.io/github/license/hbestm/openlist-mcp-server" alt="License"></a>
-  <a href="https://github.com/hbestm/openlist-mcp-server/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"></a>
+  <a href="https://github.com/aclgh/openlist-mcp-server/releases/latest"><img src="https://img.shields.io/github/v/release/aclgh/openlist-mcp-server?sort=semver&label=release" alt="最新版本"></a>
+  <a href="https://github.com/aclgh/openlist-mcp-server/actions/workflows/ci.yml"><img src="https://github.com/aclgh/openlist-mcp-server/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/aclgh/openlist-mcp-server/blob/main/LICENSE"><img src="https://img.shields.io/github/license/aclgh/openlist-mcp-server" alt="License"></a>
+  <a href="https://github.com/aclgh/openlist-mcp-server/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"></a>
 </p>
+
+> **说明**：本仓库 Fork 自 [hbestm/openlist-mcp-server](https://github.com/hbestm/openlist-mcp-server)，目前为 [@aclgh](https://github.com/aclgh) **本人自用并长期维护**的版本，持续跟进 Bug 修复、OpenList 新特性适配与 MCP 使用体验优化。
 
 ---
 
@@ -31,15 +33,15 @@
 
 | 分类 | 能力 |
 |------|------|
-| **浏览** | 列出目录、文件详情、搜索文件 |
+| **浏览** | 列出目录、文件详情、文本预览、搜索文件 |
 | **管理** | 创建/重命名/删除文件目录、批量重命名、正则重命名、复制、移动、递归移动、清理空目录 |
 | **传输** | Base64 上传、本地文件上传、获取下载链接 |
-| **分享** | 创建、更新、启用、禁用、取消、删除分享链接 |
+| **分享** | 创建、更新、启用、禁用、删除分享链接 |
 | **任务** | 查看、重试、取消、删除异步任务（离线下载、复制等） |
 | **Torrent** | 解析 .torrent 文件、为已有文件生成种子、秒传 |
 | **认证** | 自动 JWT 登录（支持 TOTP/2FA）、过期自动重登 |
 
-**共 110 个工具** — 详见下方[工具参考](#工具参考)。
+**共 98 个工具** — 详见下方[工具参考](#工具参考)。
 
 ---
 
@@ -48,7 +50,7 @@
 ### 1. 安装
 
 ```bash
-git clone https://github.com/hbestm/openlist-mcp-server.git
+git clone https://github.com/aclgh/openlist-mcp-server.git
 cd openlist-mcp-server
 python3 -m venv venv
 source venv/bin/activate    # Linux/macOS
@@ -74,21 +76,21 @@ export OPENLIST_ALLOWED_PATHS="/mcp-dev-test,/public"      # 限制可操作的�
 export OPENLIST_LOCAL_UPLOAD_ROOTS="/tmp:/允许的目录"      # 启用本地文件上传
 export OPENLIST_TOTP_SECRET="你的_totp_密钥"               # 自动生成 2FA 验证码
 export OPENLIST_ALLOW_HTTP="false"                         # 允许 HTTP（不安全，仅局域网使用）
-export OPENLIST_SKILLS="core"                              # 工具组: core(30个), default(49个), all(110个)
+export OPENLIST_SKILLS="core"                              # 工具组: core(30个), default(48个), all(98个)
 ```
 
 **工具档位怎么选。** 工具 schema 是**每一步模型请求都要常驻**的上下文，不是一次性的加载开销：
 
 | `OPENLIST_SKILLS` | 工具数 | ≈tokens/步 | 增加了什么 |
 |---|---|---|---|
-| `core`（默认） | 30 | ~4.4k | `auth`、`fs`、`transfer` —— 浏览、搜索、上传下载 |
-| `default` | 49 | ~6.5k | 再加 `task`、`share` |
-| `all` | 110 | ~14.7k | 再加 `admin`、`advanced` —— 服务器管理、压缩包、种子 |
+| `core`（默认） | 30 | ~4.4k | `auth`、`fs`、`transfer` —— 浏览、预览、搜索、上传下载 |
+| `default` | 48 | ~6.4k | 再加 `task`、`share` |
+| `all` | 98 | ~13.1k | 再加 `admin`、`advanced` —— 服务器管理、压缩包、SSH 密钥、种子 |
 | 任意组名组合 | — | — | 例如 `fs,transfer,share`，从下表里挑 |
 
 **给 agent 用，`core` 或 `default` 是合适区间。** `fs/copy`、`fs/move`、`fs/archive/decompress` 在服务端是**异步任务**，没有 `task` 组 agent 就无法确认它们是否真的完成 —— 这就是 `default` 比 `core` 多花约 2k tokens 换来的东西。`all` 留给确实需要做服务器管理的场景（存储、用户、设置、元数据）。
 
-各组与规模：`auth`(6)、`fs`(16)、`transfer`(8)、`task`(11)、`share`(8)、`admin`(42)、`advanced`(16)。用逗号组合；不属于这 7 个的名字会被**忽略并告警**，而不是让启动失败。
+各组与规模：`auth`(5)、`fs`(17)、`transfer`(8)、`task`(11)、`share`(7)、`admin`(34)、`advanced`(16)。用逗号组合；不属于这 7 个的名字会被**忽略并告警**，而不是让启动失败。
 
 
 ### 3. 验证
@@ -153,20 +155,19 @@ openlist-mcp
 下列分组就是 `OPENLIST_SKILLS` 所选择的那些组，且按档位顺序排列：`core` 是前三组，`default` 再加 `task` 与 `share`，`all` 再加 `admin` 与 `advanced`。描述取自工具自身的 docstring（即模型实际读到的文本），因此本表与运行中的服务不会脱节。
 
 <!-- BEGIN GENERATED: tools -->
-### `auth` — 认证(6 个工具)
+### `auth` — 认证(5 个工具)
 
 属于 `core`, `default`, `all` 档。
 
 | 工具 | 说明 |
 |------|------|
 | `login` | 使用配置的凭据登录。如果设置 `OPENLIST_TOTP_SECRET`，TOTP 自动生成；否则需传 `otp_code`。 |
+| `logout` | 登出并使当前 token 失效。 |
+| `get_me` | 获取当前用户信息（用户名、角色、权限、2FA 状态）。 |
 | `get_public_settings` | 获取 OpenList 公共设置（无需认证）。 |
-| `list_my_ssh_keys` | 列出当前用户的 SSH 公钥。 |
-| `add_ssh_key` | 添加新的 SSH 公钥。受 `OPENLIST_READONLY` 保护。 |
-| `delete_ssh_key` | 按 ID 删除 SSH 公钥。需要 `confirm=true`。 |
 | `update_current_user` | 修改当前用户密码或基础路径。 |
 
-### `fs` — 文件系统(16 个工具)
+### `fs` — 文件系统(17 个工具)
 
 属于 `core`, `default`, `all` 档。
 
@@ -175,6 +176,7 @@ openlist-mcp
 | `list_files` | 列出目录中的文件和文件夹（支持分页）。 |
 | `list_dirs` | 列出子目录（适合用作目标路径选择）。 |
 | `get_file_info` | 获取文件或文件夹详情（大小、类型、存储提供商、直链）。 |
+| `content_preview` | 通过 Range 请求预览文本文件内容。 |
 | `search_files` | 按关键字搜索文件（需 OpenList 启用搜索索引）。 |
 | `create_folder` | 创建目录。 |
 | `rename` | 重命名文件或文件夹。 |
@@ -222,7 +224,7 @@ openlist-mcp
 | `clear_succeeded_tasks` | 仅清除成功完成的任务。 |
 | `retry_failed_tasks` | 一键重试所有失败任务。 |
 
-### `share` — 分享(8 个工具)
+### `share` — 分享(7 个工具)
 
 属于 `default`, `all` 档。
 
@@ -232,12 +234,11 @@ openlist-mcp
 | `get_share_info` | 按 ID 查看单个分享详情。 |
 | `list_shares` | 列出所有分享链接。 |
 | `update_share` | 修改已有分享（密码、过期时间、文件列表等）。 |
-| `cancel_share` | `disable_share` 的别名。 |
 | `delete_share` | 永久删除分享链接。需 `confirm=true`。 |
 | `enable_share` | 重新启用已禁用的分享链接。 |
 | `disable_share` | 临时禁用分享链接（不删除）。 |
 
-### `admin` — 系统管理(45 个工具)
+### `admin` — 系统管理(34 个工具)
 
 属于 `all` 档。
 
@@ -258,18 +259,7 @@ openlist-mcp
 | `get_setting` | 按 key 查询单个设置（如 `site_title`）。 |
 | `save_settings` | 原子性更新一个或多个全局设置。需要 `confirm=true`。 |
 | `delete_setting` | 删除自定义设置。需要 `confirm=true`。 |
-| `set_aria2` | 配置 aria2 离线下载客户端（`uri`、`secret`）。需要 `confirm=true`。 |
-| `set_qbittorrent` | 配置 qBittorrent 客户端（`url`、`seedtime`）。需要 `confirm=true`。 |
-| `set_transmission` | 配置 Transmission 客户端（`uri`、`seedtime`）。需要 `confirm=true`。 |
-| `set_115` | 配置 115 客户端（`temp_dir`）。需要 `confirm=true`。 |
-| `set_115_open` | 配置 115 Open 客户端（`temp_dir`）。需要 `confirm=true`。 |
-| `set_123_pan` | 配置 123 网盘客户端（`temp_dir`）。需要 `confirm=true`。 |
-| `set_123_open` | 配置 123 Open 客户端（`temp_dir`、`callback_url`）。需要 `confirm=true`。 |
-| `set_pikpak` | 配置 PikPak 客户端（`temp_dir`）。需要 `confirm=true`。 |
-| `set_thunder` | 配置迅雷客户端（`temp_dir`）。需要 `confirm=true`。 |
-| `set_thunderx` | 配置 ThunderX 客户端（`temp_dir`）。需要 `confirm=true`。 |
-| `set_thunder_browser` | 配置迅雷浏览器客户端（`temp_dir`）。需要 `confirm=true`。 |
-| `set_guangyapan` | 配置光雅盘客户端（`temp_dir`）。需要 `confirm=true`。 |
+| `configure_download_client` | 统一配置离线下载客户端（aria2/qbittorrent/transmission/115/123/pikpak/thunder 等）。需要 `confirm=true`。 |
 | `get_index_progress` | 查看搜索索引构建进度。 |
 | `build_search_index` | 触发全量重建搜索索引。需要 `confirm=true`。 |
 | `update_search_index` | 触发增量更新搜索索引。需要 `confirm=true`。 |
@@ -297,16 +287,16 @@ openlist-mcp
 |------|------|
 | `get_capabilities` | 汇总服务器设置、当前用户、可用下载工具和 MCP 安全配置。 |
 | `offline_download` | 从远程 URL 直接下载文件到 OpenList 服务端。支持 `http://`、`https://`、`magnet:`、`ftp://`、`sftp://` 协议。使用 aria2、Transmission 或 qBittorrent。自动拦截内网 IP（SSRF 防护）。磁力链接无 hostname，豁免 SSRF 检查。 |
-| `batch_download` | 批量离线下载多个 URL。 |
+| `batch_download` | 通过原生批量接口一次提交多个离线下载 URL。 |
 | `find_duplicates` | 按名称+大小或仅大小查找重复文件。 |
-| `content_preview` | 通过 Range 请求预览文本文件内容。 |
 | `get_archive_extensions` | 查询服务端支持的解压格式扩展名列表。 |
 | `get_archive_meta` | 获取压缩包元数据（格式、加密状态、注释、文件树），无需解压。 |
 | `decompress_archive` | 服务端在线解压压缩文件（zip、rar、7z、tar.gz 等）。 |
 | `list_archive_files` | 不解压查看压缩包内文件列表。 |
-| `get_me` | 获取当前用户信息（用户名、角色、权限、2FA 状态）。 |
-| `logout` | 登出并使当前 token 失效。 |
 | `list_download_tools` | 查询服务端配置的可用下载工具。 |
+| `list_my_ssh_keys` | 列出当前用户的 SSH 公钥。 |
+| `add_ssh_key` | 添加新的 SSH 公钥。受 `OPENLIST_READONLY` 保护。 |
+| `delete_ssh_key` | 按 ID 删除 SSH 公钥。需要 `confirm=true`。 |
 | `parse_torrent` | 解析 `.torrent` 文件（base64），返回文件列表和元数据。 |
 | `torrent_upload_parse` | 通过表单上传并解析 `.torrent` 文件，返回解析信息 + 可复用的 base64 数据。 |
 | `generate_torrent` | 为服务端已有文件生成 `.torrent` 种子文件。 |

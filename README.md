@@ -9,11 +9,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hbestm/openlist-mcp-server/releases/latest"><img src="https://img.shields.io/github/v/release/hbestm/openlist-mcp-server?sort=semver&label=release" alt="Latest release"></a>
-  <a href="https://github.com/hbestm/openlist-mcp-server/actions/workflows/ci.yml"><img src="https://github.com/hbestm/openlist-mcp-server/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/hbestm/openlist-mcp-server/blob/main/LICENSE"><img src="https://img.shields.io/github/license/hbestm/openlist-mcp-server" alt="License"></a>
-  <a href="https://github.com/hbestm/openlist-mcp-server/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"></a>
+  <a href="https://github.com/aclgh/openlist-mcp-server/releases/latest"><img src="https://img.shields.io/github/v/release/aclgh/openlist-mcp-server?sort=semver&label=release" alt="Latest release"></a>
+  <a href="https://github.com/aclgh/openlist-mcp-server/actions/workflows/ci.yml"><img src="https://github.com/aclgh/openlist-mcp-server/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/aclgh/openlist-mcp-server/blob/main/LICENSE"><img src="https://img.shields.io/github/license/aclgh/openlist-mcp-server" alt="License"></a>
+  <a href="https://github.com/aclgh/openlist-mcp-server/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"></a>
 </p>
+
+> **Fork & Maintenance Notice**: This repository is a personal fork of [hbestm/openlist-mcp-server](https://github.com/hbestm/openlist-mcp-server), maintained by [@aclgh](https://github.com/aclgh) primarily for personal self-use, with ongoing bug fixes, OpenList compatibility updates, and MCP UX improvements.
 
 ---
 
@@ -31,15 +33,15 @@ MCP Server for [OpenList](https://github.com/OpenListTeam/OpenList) — an open-
 
 | Category | Capabilities |
 |----------|-------------|
-| **Browse** | List directories, get file details, search files |
+| **Browse** | List directories, get file details, preview text content, search files |
 | **Manage** | Create/rename/delete files & folders, batch rename, regex rename, copy, move, recursive move, remove empty directories |
 | **Transfer** | Upload base64 content, upload local files, get download URLs |
-| **Share** | Create, update, enable, disable, cancel, delete share links |
+| **Share** | Create, update, enable, disable, delete share links |
 | **Task** | List, retry, cancel, delete async tasks (offline downloads, copies, etc.) |
 | **Torrent** | Parse `.torrent` files, generate torrents for existing files, rapid upload |
 | **Auth** | Auto JWT login with TOTP/2FA support, automatic re-authentication on expiry |
 
-**110 tools in total** — see the [Tools Reference](#tools-reference) below.
+**98 tools in total** — see the [Tools Reference](#tools-reference) below.
 
 ---
 
@@ -48,7 +50,7 @@ MCP Server for [OpenList](https://github.com/OpenListTeam/OpenList) — an open-
 ### 1. Install
 
 ```bash
-git clone https://github.com/hbestm/openlist-mcp-server.git
+git clone https://github.com/aclgh/openlist-mcp-server.git
 cd openlist-mcp-server
 python3 -m venv venv
 source venv/bin/activate    # Linux/macOS
@@ -74,7 +76,7 @@ export OPENLIST_ALLOWED_PATHS="/mcp-dev-test,/public"     # Restrict to specific
 export OPENLIST_LOCAL_UPLOAD_ROOTS="/tmp:/path/to/uploads" # Enable local file uploads
 export OPENLIST_TOTP_SECRET="your_totp_secret"            # Auto-generate 2FA codes
 export OPENLIST_ALLOW_HTTP="false"                        # Allow HTTP (insecure, use only on LAN)
-export OPENLIST_SKILLS="core"                             # Tool groups: core(30), default(49), all(110)
+export OPENLIST_SKILLS="core"                             # Tool groups: core(30), default(48), all(98)
 ```
 
 **Choosing a tool tier.** Every tool schema stays resident in the agent's
@@ -83,9 +85,9 @@ load:
 
 | `OPENLIST_SKILLS` | Tools | ≈tokens/step | What it adds |
 |---|---|---|---|
-| `core` (default) | 30 | ~4.4k | `auth`, `fs`, `transfer` — browse, search, upload/download |
-| `default` | 49 | ~6.5k | + `task`, `share` |
-| `all` | 110 | ~14.7k | + `admin`, `advanced` — server management, archives, torrents |
+| `core` (default) | 30 | ~4.4k | `auth`, `fs`, `transfer` — browse, preview, search, upload/download |
+| `default` | 48 | ~6.4k | + `task`, `share` |
+| `all` | 98 | ~13.1k | + `admin`, `advanced` — server management, archives, SSH keys, torrents |
 | any group list | — | — | e.g. `fs,transfer,share` — combine the groups below |
 
 For agent use, `core` or `default` is the right range. `fs/copy`, `fs/move` and
@@ -164,20 +166,19 @@ adds `admin` and `advanced`. Descriptions are the tools' own docstrings — the 
 the model reads — so this table and the running server cannot drift apart.
 
 <!-- BEGIN GENERATED: tools -->
-### `auth` — 6 tools
+### `auth` — 5 tools
 
 In tiers: `core`, `default`, `all`.
 
 | Tool | Description |
 |------|-------------|
 | `login` | Login to OpenList server using configured credentials. |
+| `logout` | Logout from the OpenList server and invalidate the current token. |
+| `get_me` | Get the current authenticated user's profile information. |
 | `get_public_settings` | Get public settings of the OpenList server. |
-| `list_my_ssh_keys` | List SSH public keys for the current user. |
-| `add_ssh_key` | Add a new SSH public key for the current user. |
-| `delete_ssh_key` | Delete an SSH public key by its ID. |
 | `update_current_user` | Update the current user's profile (password, base path). |
 
-### `fs` — 16 tools
+### `fs` — 17 tools
 
 In tiers: `core`, `default`, `all`.
 
@@ -186,6 +187,7 @@ In tiers: `core`, `default`, `all`.
 | `list_files` | List files and folders in a directory on OpenList. |
 | `list_dirs` | List subdirectories under a directory. |
 | `get_file_info` | Get detailed information about a specific file or folder. |
+| `content_preview` | Preview the first portion of a text file's content. |
 | `search_files` | Search for files and folders by keyword. |
 | `create_folder` | Create a new folder (directory) on OpenList. |
 | `rename` | Rename a file or folder. |
@@ -233,7 +235,7 @@ In tiers: `default`, `all`.
 | `clear_succeeded_tasks` | Clear only successfully completed tasks. |
 | `retry_failed_tasks` | Retry all failed tasks of the given type. |
 
-### `share` — 8 tools
+### `share` — 7 tools
 
 In tiers: `default`, `all`.
 
@@ -243,12 +245,11 @@ In tiers: `default`, `all`.
 | `get_share_info` | Get detailed information about a specific share link. |
 | `list_shares` | List all existing share links. |
 | `update_share` | Update an existing share link's settings. |
-| `cancel_share` | Cancel (disable) an existing share link, preventing further access. |
 | `delete_share` | Delete a share link permanently. |
-| `enable_share` | Enable a previously disabled/cancelled share link. |
-| `disable_share` | Disable a share link temporarily without deleting it. |
+| `enable_share` | Enable a previously disabled share link. |
+| `disable_share` | Disable (cancel) a share link temporarily without deleting it. |
 
-### `admin` — 45 tools
+### `admin` — 34 tools
 
 In tiers: `all`.
 
@@ -269,18 +270,7 @@ In tiers: `all`.
 | `get_setting` | Get a single global setting by its key. |
 | `save_settings` | Update one or more global system settings. |
 | `delete_setting` | Delete a custom setting by its key. |
-| `set_aria2` | Configure the aria2 offline-download client (Admin only). |
-| `set_qbittorrent` | Configure the qBittorrent offline-download client (Admin only). |
-| `set_transmission` | Configure the Transmission offline-download client (Admin only). |
-| `set_115` | Configure the 115 offline-download client (Admin only). |
-| `set_115_open` | Configure the 115 Open offline-download client (Admin only). |
-| `set_123_pan` | Configure the 123 Pan offline-download client (Admin only). |
-| `set_123_open` | Configure the 123 Open offline-download client (Admin only). |
-| `set_pikpak` | Configure the PikPak offline-download client (Admin only). |
-| `set_thunder` | Configure the Thunder offline-download client (Admin only). |
-| `set_thunderx` | Configure the ThunderX offline-download client (Admin only). |
-| `set_thunder_browser` | Configure the Thunder Browser offline-download client (Admin only). |
-| `set_guangyapan` | Configure the GuangYaPan offline-download client (Admin only). |
+| `configure_download_client` | Configure an offline-download client (Admin only). |
 | `get_index_progress` | Get the current search index building progress. |
 | `build_search_index` | Build the full-text search index for all storages. |
 | `update_search_index` | Update the search index for specific paths. |
@@ -308,16 +298,16 @@ In tiers: `all`.
 |------|-------------|
 | `get_capabilities` | Summarize this MCP server's OpenList capabilities and safety settings. |
 | `offline_download` | Download a file from a remote URL directly to the OpenList server. |
-| `batch_download` | Download multiple files from remote URLs at once. |
+| `batch_download` | Download multiple files from remote URLs in a single batch request. |
 | `find_duplicates` | Find potentially duplicate files in a directory tree. |
-| `content_preview` | Preview the first portion of a text file's content. |
 | `get_archive_extensions` | Get the list of archive file extensions supported by the server. |
 | `get_archive_meta` | Get metadata of an archive file without extracting it. |
 | `decompress_archive` | Decompress an archive file (zip, rar, 7z, tar.gz, etc.) on the OpenList server. |
 | `list_archive_files` | List files inside an archive without extracting it. |
-| `get_me` | Get the current authenticated user's profile information. |
-| `logout` | Logout from the OpenList server and invalidate the current token. |
 | `list_download_tools` | List available offline download tools configured on this OpenList server. |
+| `list_my_ssh_keys` | List SSH public keys for the current user. |
+| `add_ssh_key` | Add a new SSH public key for the current user. |
+| `delete_ssh_key` | Delete an SSH public key by its ID. |
 | `parse_torrent` | Parse a torrent file and return its contents (file list, metadata). |
 | `torrent_upload_parse` | Upload and parse a torrent file via multipart form. |
 | `generate_torrent` | Generate a .torrent file for an existing file on the OpenList server. |

@@ -1,12 +1,12 @@
 # 贡献指南
 
-感谢您对 OpenList MCP Server 的兴趣！我们欢迎各种形式的贡献。
+感谢您对 OpenList MCP Server 的兴趣！本仓库为 [@aclgh](https://github.com/aclgh) 自用并维护的分支（Fork 自 [hbestm/openlist-mcp-server](https://github.com/hbestm/openlist-mcp-server)），欢迎反馈问题与交流改进。
 
 ## 如何贡献
 
 ### 报告问题
 
-如果您发现了 bug 或有功能建议，请通过 [GitHub Issues](https://github.com/hbestm/openlist-mcp-server/issues) 提交。
+如果您发现了 bug 或有功能建议，请通过 [GitHub Issues](https://github.com/aclgh/openlist-mcp-server/issues) 提交。
 
 提交 issue 时请包含：
 - 问题的清晰描述
@@ -60,7 +60,7 @@ docs: update installation guide
 
 ```bash
 # 克隆仓库
-git clone https://github.com/hbestm/openlist-mcp-server.git
+git clone https://github.com/aclgh/openlist-mcp-server.git
 cd openlist-mcp-server
 
 # 创建虚拟环境

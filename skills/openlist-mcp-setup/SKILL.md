@@ -12,13 +12,13 @@ description: 把 OpenList MCP 服务器接入 DSH 或其他 MCP 客户端时的�
 | 档位 | 工具数 | ≈常驻 tokens/步 | 含哪些组 |
 |---|---|---|---|
 | `core` | 30 | ~4.4k | auth, fs, transfer |
-| `default` | 49 | ~6.5k | core + task, share |
-| `all` | 110 | **~14.7k** | 全部 + admin, advanced |
+| `default` | 48 | ~6.4k | core + task, share |
+| `all` | 98 | **~13.1k** | 全部 + admin, advanced |
 | 自定义 | 任意 | 按组计 | 7 个组任意组合 |
 
-组明细(`SKILL_GROUP_TOOLS`):`auth` 6、`fs` 16、`transfer` 8、`task` 11、`share` 8、`admin` 45、`advanced` 16。
+组明细(`SKILL_GROUP_TOOLS`):`auth` 5、`fs` 17、`transfer` 8、`task` 11、`share` 7、`admin` 34、`advanced` 16。
 
-**不要替用户决定档位**,也不要因为"测试套件期望 110"就默认 `all` —— 那会让用户每次对话都多付约 1 万 tokens。
+**不要替用户决定档位**,也不要因为"测试套件期望 98"就默认 `all` —— 那会让用户每次对话都多付约 1 万 tokens。
 
 ## 步骤
 
@@ -30,9 +30,9 @@ description: 把 OpenList MCP 服务器接入 DSH 或其他 MCP 客户端时的�
 
 用 `ask_user_question` 弹出选项,推荐项放第一个并标注"(推荐)":
 
-- **`default` — 49 个工具(~6.5k tokens/步)(推荐)**:在 core 之上补 `task` 与 `share`。选它因为 `fs/copy`、`fs/move`、`fs/archive/decompress` 都是**异步任务**,没有 `task` 组就无法确认操作是否真的完成。
-- **`core` — 30 个工具(~4.4k tokens/步)**:只浏览/上传下载/搜索,最省。代价是失去任务与分享。
-- **`all` — 110 个工具(~14.7k tokens/步)**:含 `admin`(存储/用户/设置/元数据)与 `advanced`(压缩包/种子)。仅当确实要做服务器管理时选。
+- **`default` — 48 个工具(~6.4k tokens/步)(推荐)**:在 core 之上补 `task` 与 `share`。选它因为 `fs/copy`、`fs/move`、`fs/archive/decompress` 都是**异步任务**,没有 `task` 组就无法确认操作是否真的完成。
+- **`core` — 30 个工具(~4.4k tokens/步)**:只浏览/预览/上传下载/搜索,最省。代价是失去任务与分享。
+- **`all` — 98 个工具(~13.1k tokens/步)**:含 `admin`(存储/用户/设置/元数据)与 `advanced`(压缩包/SSH 密钥/种子)。仅当确实要做服务器管理时选。
 - **自定义**:按组拼,例如 `fs,transfer,share`(告诉用户可用的 7 个组名)。
 
 ### 3. 按选择安装
@@ -62,8 +62,8 @@ dsh-panel mcp add --name openlist --stdio \
 | 档位 | 期望工具数 |
 |---|---|
 | core | 30 |
-| default | 49 |
-| all | 110 |
+| default | 48 |
+| all | 98 |
 
 - DSH:看该会话可见的 `mcp__openlist__*` 工具数量;或调一个**不属于该档位**的工具(如 `core`/`default` 下不存在 `list_storages`),应报 `unknown tool`。
 - 通用:服务器的启动日志会打印 `Skills: preset=<档位>, groups=..., total=<N> tools`。
