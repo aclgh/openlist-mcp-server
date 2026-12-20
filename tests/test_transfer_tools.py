@@ -307,6 +307,40 @@ async def test_multipart_upload_status_requires_identifier(transfer_tools) -> No
 
 
 @pytest.mark.asyncio
+async def test_multipart_upload_status_respects_allowed_paths(transfer_tools, monkeypatch) -> None:
+    tools, client = transfer_tools
+    monkeypatch.setenv("OPENLIST_ALLOWED_PATHS", "/safe")
+    monkeypatch.setattr("openlist_mcp.config._config", None)
+
+    with pytest.raises(PermissionError, match="outside OPENLIST_ALLOWED_PATHS"):
+        await tools["multipart_upload_status"](path="/private/big.bin", file_size=1024)
+
+    with pytest.raises(ValueError, match="directory traversal"):
+        await tools["multipart_upload_status"](path="/safe/../private/big.bin", file_size=1024)
+
+    assert client.multipart_calls == []
+
+
+@pytest.mark.asyncio
+async def test_file_chunk_stream_is_replayable_and_offloads_reads(tmp_path) -> None:
+    from collections.abc import AsyncIterable, AsyncIterator
+
+    from openlist_mcp.tools.transfer import _FileChunkStream
+
+    local = tmp_path / "data.bin"
+    local.write_bytes(b"abcdefghij")
+    stream = _FileChunkStream(local, chunk_size=4)
+
+    assert isinstance(stream, AsyncIterable)
+    assert not isinstance(stream, AsyncIterator)
+
+    first = [chunk async for chunk in stream]
+    second = [chunk async for chunk in stream]
+    assert first == [b"abcd", b"efgh", b"ij"]
+    assert second == [b"abcd", b"efgh", b"ij"]
+
+
+@pytest.mark.asyncio
 async def test_multipart_abort_requires_confirm(transfer_tools) -> None:
     tools, client = transfer_tools
 

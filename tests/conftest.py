@@ -16,10 +16,12 @@ class ToolRecorder:
 
     def __init__(self) -> None:
         self.tools = {}
+        self.annotations = {}
 
-    def tool(self):
+    def tool(self, **kwargs):
         def decorator(func):
             self.tools[func.__name__] = func
+            self.annotations[func.__name__] = kwargs.get("annotations")
             return func
 
         return decorator
@@ -32,6 +34,10 @@ class FakeClient:
         self.multipart_calls = []
         self.fail_chunk_index: int | None = None
         self.resume_received: list | None = None
+        self.updated_passwords: list[str] = []
+
+    def update_password(self, new_password: str) -> None:
+        self.updated_passwords.append(new_password)
 
     async def request(self, method: str, path: str, **kwargs):
         self.requests.append((method, path, kwargs))
@@ -240,4 +246,26 @@ def share_tools(monkeypatch):
     from openlist_mcp.tools.share import register_share_tools
 
     register_share_tools(recorder)
+    return recorder.tools, client
+
+
+@pytest.fixture
+def auth_tools(monkeypatch):
+    recorder = ToolRecorder()
+    client = FakeClient()
+
+    async def fake_get_client():
+        return client
+
+    monkeypatch.setenv("OPENLIST_URL", "https://openlist.example")
+    monkeypatch.setenv("OPENLIST_USERNAME", "admin")
+    monkeypatch.setenv("OPENLIST_PASSWORD", "oldpass")
+    monkeypatch.delenv("OPENLIST_READONLY", raising=False)
+    monkeypatch.delenv("OPENLIST_ALLOWED_PATHS", raising=False)
+    monkeypatch.setattr("openlist_mcp.config._config", None)
+    monkeypatch.setattr("openlist_mcp.tools.auth.get_client", fake_get_client)
+    from openlist_mcp.tools.auth import register_auth_tools, register_public_tools
+
+    register_auth_tools(recorder)
+    register_public_tools(recorder)
     return recorder.tools, client

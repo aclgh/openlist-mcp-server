@@ -11,8 +11,9 @@ import json
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import BinaryIO
 
-from .._compat import FastMCP
+from .._compat import ADDITIVE, DESTRUCTIVE_IDEMPOTENT, READ_ONLY, FastMCP
 from ..client import OpenListClient, OpenListError, get_client
 from . import enforce_path_allowed, enforce_writable, validate_name
 
@@ -82,11 +83,38 @@ def _is_allowed_local_path(file_path: Path) -> bool:
     return any(resolved == root or root in resolved.parents for root in roots)
 
 
+def _read_chunk_at(handle: BinaryIO, offset: int, length: int) -> bytes:
+    """Seek and read one chunk from an open binary file (called in a worker thread)."""
+    handle.seek(offset)
+    return handle.read(length)
+
+
+class _FileChunkStream:
+    """Replayable async byte stream that reads a local file off the event loop.
+
+    Implementing ``__aiter__`` (rather than being a one-shot AsyncIterator) lets
+    ``OpenListClient.upload`` replay the stream safely after a 401 token refresh.
+    """
+
+    def __init__(self, file_path: Path, chunk_size: int = 1024 * 1024) -> None:
+        self.file_path = file_path
+        self.chunk_size = chunk_size
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        file_obj = await asyncio.to_thread(self.file_path.open, "rb")
+        try:
+            while True:
+                chunk = await asyncio.to_thread(file_obj.read, self.chunk_size)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            await asyncio.to_thread(file_obj.close)
+
+
 async def _iter_file_chunks(file_path: Path, chunk_size: int = 1024 * 1024) -> AsyncIterator[bytes]:
-    with file_path.open("rb") as file_obj:
-        while chunk := file_obj.read(chunk_size):
-            yield chunk
-            await asyncio.sleep(0)
+    async for chunk in _FileChunkStream(file_path, chunk_size):
+        yield chunk
 
 
 async def _run_multipart_upload(
@@ -116,9 +144,9 @@ async def _run_multipart_upload(
     # the MD5 of the payload so interrupted uploads genuinely resume.
     file_md5: str | None = None
     if data is not None:
-        file_md5 = _md5_hexdigest(data)
+        file_md5 = await asyncio.to_thread(_md5_hexdigest, data)
     elif file_path is not None:
-        file_md5 = _md5_hexdigest_file(file_path)
+        file_md5 = await asyncio.to_thread(_md5_hexdigest_file, file_path)
 
     init_data = await client.multipart_init(
         file_path=target_path,
@@ -151,15 +179,19 @@ async def _run_multipart_upload(
     total_chunks = (total_size + slice_chunk - 1) // slice_chunk
     sent = 0
     errors: list[str] = []
-    file_obj = file_path.open("rb") if file_path else None
+    file_obj = await asyncio.to_thread(file_path.open, "rb") if file_path else None
     try:
         for index in range(total_chunks):
             if index in skip_indexes:
                 sent += 1
                 continue
             if file_obj is not None:
-                file_obj.seek(index * slice_chunk)
-                chunk = file_obj.read(min(slice_chunk, total_size - index * slice_chunk))
+                chunk = await asyncio.to_thread(
+                    _read_chunk_at,
+                    file_obj,
+                    index * slice_chunk,
+                    min(slice_chunk, total_size - index * slice_chunk),
+                )
             else:
                 start = index * slice_chunk
                 chunk = data[start : start + slice_chunk]  # type: ignore[index]
@@ -171,7 +203,7 @@ async def _run_multipart_upload(
                 break
     finally:
         if file_obj is not None:
-            file_obj.close()
+            await asyncio.to_thread(file_obj.close)
 
     if errors:
         status = {}
@@ -211,7 +243,7 @@ async def _run_multipart_upload(
 def register_transfer_tools(mcp: FastMCP) -> None:
     """Register file upload/download MCP tools."""
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_download_url(
         path: str,
         password: str = "",
@@ -244,7 +276,7 @@ def register_transfer_tools(mcp: FastMCP) -> None:
             )
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def upload_file(
         path: str,
         file_name: str,
@@ -290,7 +322,7 @@ def register_transfer_tools(mcp: FastMCP) -> None:
             return f"Upload task created: {json.dumps(data, ensure_ascii=False)}"
         return f"File uploaded successfully: {path}/{file_name}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def upload_local_file(
         local_path: str,
         remote_dir: str,
@@ -334,7 +366,7 @@ def register_transfer_tools(mcp: FastMCP) -> None:
         client = await get_client()
         data = await client.upload(
             path=remote_dir,
-            file_content=_iter_file_chunks(file_path),
+            file_content=_FileChunkStream(file_path),
             file_name=final_name,
             as_task=as_task,
         )
@@ -342,7 +374,7 @@ def register_transfer_tools(mcp: FastMCP) -> None:
             return f"Upload task created: {json.dumps(data, ensure_ascii=False)}"
         return f"File uploaded successfully: {remote_dir}/{final_name}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def upload_file_multipart(
         path: str,
         file_name: str,
@@ -406,7 +438,7 @@ def register_transfer_tools(mcp: FastMCP) -> None:
             data=file_bytes,
         )
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def multipart_upload_local_file(
         local_path: str,
         remote_dir: str,
@@ -484,7 +516,7 @@ def register_transfer_tools(mcp: FastMCP) -> None:
             file_path=file_path,
         )
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def multipart_upload_status(
         upload_id: str = "",
         path: str = "",
@@ -501,15 +533,19 @@ def register_transfer_tools(mcp: FastMCP) -> None:
         Returns:
             JSON string with the session snapshot (received chunks, progress).
         """
-        if not upload_id.strip() and not (path.strip() and file_size > 0):
+        clean_upload_id = upload_id.strip()
+        clean_path = path.strip()
+        if not clean_upload_id and not (clean_path and file_size > 0):
             raise ValueError("multipart_upload_status requires upload_id, or path and file_size")
+        if clean_path:
+            enforce_path_allowed(clean_path)
         client = await get_client()
         data = await client.multipart_status(
-            upload_id=upload_id.strip(), path=path.strip(), file_size=file_size
+            upload_id=clean_upload_id, path=clean_path, file_size=file_size
         )
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def multipart_abort_upload(upload_id: str, confirm: bool = False) -> str:
         """Abort a multipart upload session and discard its chunks.
 
@@ -532,7 +568,7 @@ def register_transfer_tools(mcp: FastMCP) -> None:
         await client.multipart_abort(upload_id.strip())
         return f"Multipart upload aborted: {upload_id}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE)
     async def get_direct_upload_info(
         path: str,
         file_name: str,

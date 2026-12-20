@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -94,6 +95,28 @@ class OpenListClient:
             raise OpenListError(f"{action} returned unexpected response type", code=500)
         return data
 
+    async def _login_with_configured_totp(self) -> None:
+        """Invoke login() using auto-generated TOTP when configured.
+
+        Must be called while holding self._lock.
+        """
+        try:
+            otp_code = (
+                _generate_totp(self._config.totp_secret) if self._config.has_totp_secret else None
+            )
+            await self.login(otp_code=otp_code)
+        except OpenList2FAError:
+            self._2fa_cached = True
+            if self._config.has_totp_secret:
+                raise OpenListError(
+                    "Auto-generated TOTP code was rejected. Check your OPENLIST_TOTP_SECRET value.",
+                    code=402,
+                ) from None
+            raise OpenList2FAError(
+                "2FA is enabled on this OpenList account. "
+                "Call the login tool with the otp_code parameter to authenticate."
+            ) from None
+
     async def ensure_authenticated(self) -> None:
         """Ensure we have a valid JWT token. Login if needed."""
         if self._token:
@@ -111,25 +134,30 @@ class OpenListClient:
                     "2FA is enabled on this OpenList account. "
                     "Call the login tool with the otp_code parameter to authenticate."
                 )
-            try:
-                otp_code = (
-                    _generate_totp(self._config.totp_secret)
-                    if self._config.has_totp_secret
-                    else None
-                )
-                await self.login(otp_code=otp_code)
-            except OpenList2FAError:
-                self._2fa_cached = True
-                if self._config.has_totp_secret:
-                    raise OpenListError(
-                        "Auto-generated TOTP code was rejected. "
-                        "Check your OPENLIST_TOTP_SECRET value.",
-                        code=402,
-                    ) from None
+            await self._login_with_configured_totp()
+
+    async def _reauthenticate(self, failed_token: str | None) -> None:
+        """Re-authenticate after a 401 without clobbering a token refreshed concurrently.
+
+        If another coroutine already acquired a new token while we waited for
+        self._lock, reuse it instead of clearing it and logging in again.
+        """
+        async with self._lock:
+            if self._token and self._token != failed_token:
+                return
+            self._token = None
+            if self._2fa_cached and not self._config.has_totp_secret:
                 raise OpenList2FAError(
                     "2FA is enabled on this OpenList account. "
                     "Call the login tool with the otp_code parameter to authenticate."
-                ) from None
+                )
+            await self._login_with_configured_totp()
+
+    async def _clear_token_if_matches(self, token: str | None) -> None:
+        """Clear self._token under lock only if it still equals the rejected token."""
+        async with self._lock:
+            if self._token == token:
+                self._token = None
 
     async def login(self, otp_code: str | None = None) -> dict[str, Any]:
         """Login to OpenList and store JWT token.
@@ -207,13 +235,17 @@ class OpenListClient:
 
         for attempt in range(1, max_retries + 1):
             client = await self._get_client()
+            used_token = self._token
+            req_headers = {"Content-Type": "application/json"}
+            if used_token:
+                req_headers["Authorization"] = used_token
             try:
                 resp = await client.request(
                     method,
                     f"/{path.lstrip('/')}",
                     json=json,
                     params=params,
-                    headers=self._headers,
+                    headers=req_headers,
                 )
             except httpx.HTTPError as exc:
                 if attempt < max_retries:
@@ -221,57 +253,130 @@ class OpenListClient:
                     continue
                 raise OpenListError(f"Request failed: {exc}", code=503) from exc
 
-            data = self._parse_response(resp, f"{method.upper()} {path}")
+            is_http_401 = resp.status_code == 401
+            data: dict[str, Any] | None = None
+            if not is_http_401:
+                data = self._parse_response(resp, f"{method.upper()} {path}")
 
-            # Retry on SQLITE_BUSY with exponential backoff
-            if (
-                data.get("code") == 500
-                and isinstance(data.get("message"), str)
-                and "SQLITE_BUSY" in data["message"]
-                and attempt < max_retries
-            ):
-                wait = attempt * 2
-                logger.warning(
-                    "SQLITE_BUSY on %s %s, retry %d/%d in %ds",
-                    method.upper(),
-                    path,
-                    attempt,
-                    max_retries,
-                    wait,
-                )
-                await asyncio.sleep(wait)
-                continue
+                # Retry on SQLITE_BUSY with exponential backoff
+                if (
+                    data.get("code") == 500
+                    and isinstance(data.get("message"), str)
+                    and "SQLITE_BUSY" in data["message"]
+                    and attempt < max_retries
+                ):
+                    wait = attempt * 2
+                    logger.warning(
+                        "SQLITE_BUSY on %s %s, retry %d/%d in %ds",
+                        method.upper(),
+                        path,
+                        attempt,
+                        max_retries,
+                        wait,
+                    )
+                    await asyncio.sleep(wait)
+                    continue
 
-            if data.get("code") != 200:
-                if data.get("code") == 401 and self._token and require_auth:
-                    self._token = None
-                    await self.ensure_authenticated()
-                    try:
-                        resp = await client.request(
-                            method,
-                            f"/{path.lstrip('/')}",
-                            json=json,
-                            params=params,
-                            headers=self._headers,
-                        )
-                    except httpx.HTTPError as exc:
-                        raise OpenListError(f"Request retry failed: {exc}", code=503) from exc
-                    data = self._parse_response(resp, f"{method.upper()} {path} retry")
-                    if data.get("code") != 200:
-                        self._token = None
-                        raise OpenListError(
-                            data.get("message", "Request failed"),
-                            code=data.get("code", 500),
-                        )
-                else:
+            is_auth_error = is_http_401 or (data is not None and data.get("code") == 401)
+            if is_auth_error and used_token and require_auth:
+                await self._reauthenticate(used_token)
+                retry_token = self._token
+                retry_headers = {"Content-Type": "application/json"}
+                if retry_token:
+                    retry_headers["Authorization"] = retry_token
+                try:
+                    resp = await client.request(
+                        method,
+                        f"/{path.lstrip('/')}",
+                        json=json,
+                        params=params,
+                        headers=retry_headers,
+                    )
+                except httpx.HTTPError as exc:
+                    raise OpenListError(f"Request retry failed: {exc}", code=503) from exc
+                data = self._parse_response(resp, f"{method.upper()} {path} retry")
+                if data.get("code") != 200:
+                    if data.get("code") == 401:
+                        await self._clear_token_if_matches(retry_token)
+                    raise OpenListError(
+                        data.get("message", "Request failed"),
+                        code=data.get("code", 500),
+                    )
+            elif is_http_401:
+                # Let _parse_response format the HTTP 401 error consistently
+                self._parse_response(resp, f"{method.upper()} {path}")
+            else:
+                assert data is not None
+                if data.get("code") != 200:
                     raise OpenListError(
                         data.get("message", "Request failed"), code=data.get("code", 500)
                     )
 
+            assert data is not None
             result = data.get("data", {})
             return result if isinstance(result, dict) else {"value": result}
 
         raise OpenListError("Max retries exceeded for SQLITE_BUSY", code=500)
+
+    async def _send_with_auth_retry(
+        self,
+        send_fn: Callable[[httpx.AsyncClient, str], Awaitable[httpx.Response]],
+        action: str,
+        *,
+        can_retry: bool = True,
+        wrap_non_dict: bool = True,
+    ) -> dict[str, Any]:
+        """Send an authenticated request with locked 401 token refresh and one retry."""
+        await self.ensure_authenticated()
+        client = await self._get_client()
+        used_token = self._token or ""
+        try:
+            resp = await send_fn(client, used_token)
+        except httpx.HTTPError as exc:
+            raise OpenListError(f"{action} request failed: {exc}", code=503) from exc
+
+        is_http_401 = resp.status_code == 401
+        data: dict[str, Any] | None = None
+        if not is_http_401:
+            data = self._parse_response(resp, action)
+
+        is_auth_error = is_http_401 or (data is not None and data.get("code") == 401)
+        if is_auth_error and used_token:
+            await self._reauthenticate(used_token)
+            if not can_retry:
+                raise OpenListError(
+                    f"{action} failed with 401; token has been refreshed, "
+                    "but the stream payload cannot be replayed — please retry.",
+                    code=401,
+                )
+            retry_token = self._token or ""
+            try:
+                resp = await send_fn(client, retry_token)
+            except httpx.HTTPError as exc:
+                raise OpenListError(f"{action} retry failed: {exc}", code=503) from exc
+            data = self._parse_response(resp, f"{action} retry")
+            if data.get("code") != 200:
+                if data.get("code") == 401:
+                    await self._clear_token_if_matches(retry_token)
+                raise OpenListError(
+                    data.get("message", f"{action} failed"),
+                    code=data.get("code", 500),
+                )
+        elif is_http_401:
+            self._parse_response(resp, action)
+        else:
+            assert data is not None
+            if data.get("code") != 200:
+                raise OpenListError(
+                    data.get("message", f"{action} failed"),
+                    code=data.get("code", 500),
+                )
+
+        assert data is not None
+        result = data.get("data", {})
+        if isinstance(result, dict):
+            return result
+        return {"value": result} if wrap_non_dict else {}
 
     async def upload(
         self,
@@ -281,33 +386,23 @@ class OpenListClient:
         as_task: bool = True,
     ) -> dict[str, Any]:
         """Upload a file to OpenList."""
-        await self.ensure_authenticated()
-        client = await self._get_client()
-
-        url = "/fs/put"
-        if as_task:
-            url += "?as_task=true"
-
         target_path = f"{path.rstrip('/')}/{file_name}" if path != "/" else f"/{file_name}"
-        try:
-            resp = await client.put(
-                url,
-                content=file_content,
-                headers={
-                    "Authorization": self._token or "",
-                    "File-Path": target_path,
-                    "Content-Type": "application/octet-stream",
-                },
-            )
-        except httpx.HTTPError as exc:
-            raise OpenListError(f"Upload request failed: {exc}", code=503) from exc
+        encoded_path = quote(target_path, safe="/")
+        can_retry = isinstance(file_content, (bytes, bytearray, memoryview)) or (
+            isinstance(file_content, AsyncIterable) and not isinstance(file_content, AsyncIterator)
+        )
 
-        data = self._parse_response(resp, "Upload")
-        if data.get("code") != 200:
-            raise OpenListError(data.get("message", "Upload failed"), code=data.get("code", 500))
+        async def _send(client: httpx.AsyncClient, token: str) -> httpx.Response:
+            headers = {
+                "Authorization": token,
+                "File-Path": encoded_path,
+                "Content-Type": "application/octet-stream",
+            }
+            if as_task:
+                headers["As-Task"] = "true"
+            return await client.put("/fs/put", content=file_content, headers=headers)
 
-        result = data.get("data", {})
-        return result if isinstance(result, dict) else {"value": result}
+        return await self._send_with_auth_retry(_send, "Upload", can_retry=can_retry)
 
     async def multipart_form(
         self,
@@ -332,28 +427,13 @@ class OpenListClient:
         Returns:
             Parsed JSON data dict from the response.
         """
-        await self.ensure_authenticated()
-        client = await self._get_client()
+        api_path = f"/{path.lstrip('/')}"
 
-        files = {field_name: (file_name, file_bytes, content_type)}
-        try:
-            resp = await client.post(
-                f"/{path.lstrip('/')}",
-                files=files,
-                headers={"Authorization": self._token or ""},
-            )
-        except httpx.HTTPError as exc:
-            raise OpenListError(f"Multipart upload request failed: {exc}", code=503) from exc
+        async def _send(client: httpx.AsyncClient, token: str) -> httpx.Response:
+            files = {field_name: (file_name, file_bytes, content_type)}
+            return await client.post(api_path, files=files, headers={"Authorization": token})
 
-        data = self._parse_response(resp, f"POST {path}")
-        if data.get("code") != 200:
-            raise OpenListError(
-                data.get("message", "Multipart upload failed"),
-                code=data.get("code", 500),
-            )
-
-        result = data.get("data", {})
-        return result if isinstance(result, dict) else {"value": result}
+        return await self._send_with_auth_retry(_send, f"POST {path}")
 
     async def multipart_init(
         self,
@@ -368,33 +448,23 @@ class OpenListClient:
         Requires an OpenList build with the ``/fs/multipart`` API (post-v4.2.5
         master) and the ``multipart_enabled`` admin setting turned on.
         """
-        await self.ensure_authenticated()
-        client = await self._get_client()
+        encoded_path = quote(file_path, safe="/")
 
-        headers = {
-            "Authorization": self._token or "",
-            "File-Path": file_path,
-            "X-File-Size": str(file_size),
-        }
-        if chunk_size and chunk_size > 0:
-            headers["X-Chunk-Size"] = str(chunk_size)
-        if not overwrite:
-            headers["Overwrite"] = "false"
-        if file_md5:
-            headers["X-File-Md5"] = file_md5
+        async def _send(client: httpx.AsyncClient, token: str) -> httpx.Response:
+            headers = {
+                "Authorization": token,
+                "File-Path": encoded_path,
+                "X-File-Size": str(file_size),
+            }
+            if chunk_size and chunk_size > 0:
+                headers["X-Chunk-Size"] = str(chunk_size)
+            if not overwrite:
+                headers["Overwrite"] = "false"
+            if file_md5:
+                headers["X-File-Md5"] = file_md5
+            return await client.post("/fs/multipart/init", headers=headers)
 
-        try:
-            resp = await client.post("/fs/multipart/init", headers=headers)
-        except httpx.HTTPError as exc:
-            raise OpenListError(f"Multipart init request failed: {exc}", code=503) from exc
-
-        data = self._parse_response(resp, "Multipart init")
-        if data.get("code") != 200:
-            raise OpenListError(
-                data.get("message", "Multipart init failed"), code=data.get("code", 500)
-            )
-        result = data.get("data", {})
-        return result if isinstance(result, dict) else {}
+        return await self._send_with_auth_retry(_send, "Multipart init", wrap_non_dict=False)
 
     async def multipart_chunk(self, upload_id: str, index: int, chunk: bytes) -> dict[str, Any]:
         """Upload one chunk of a multipart session.
@@ -402,57 +472,38 @@ class OpenListClient:
         Chunks are idempotent; ``index`` is zero-based. Only the session owner
         may send chunks.
         """
-        await self.ensure_authenticated()
-        client = await self._get_client()
-        try:
-            resp = await client.put(
+
+        async def _send(client: httpx.AsyncClient, token: str) -> httpx.Response:
+            return await client.put(
                 "/fs/multipart/chunk",
                 content=chunk,
                 headers={
-                    "Authorization": self._token or "",
+                    "Authorization": token,
                     "X-Upload-Id": upload_id,
                     "X-Chunk-Index": str(index),
                     "Content-Type": "application/octet-stream",
                 },
             )
-        except httpx.HTTPError as exc:
-            raise OpenListError(f"Multipart chunk request failed: {exc}", code=503) from exc
 
-        data = self._parse_response(resp, f"Multipart chunk {index}")
-        if data.get("code") != 200:
-            raise OpenListError(
-                data.get("message", f"Multipart chunk {index} failed"),
-                code=data.get("code", 500),
-            )
-        result = data.get("data", {})
-        return result if isinstance(result, dict) else {}
+        return await self._send_with_auth_retry(
+            _send, f"Multipart chunk {index}", wrap_non_dict=False
+        )
 
     async def multipart_complete(self, upload_id: str) -> dict[str, Any]:
         """Finalize a multipart upload session and persist the file."""
-        await self.ensure_authenticated()
-        client = await self._get_client()
-        try:
-            resp = await client.post(
-                "/fs/multipart/complete",
-                headers={"Authorization": self._token or "", "X-Upload-Id": upload_id},
-            )
-        except httpx.HTTPError as exc:
-            raise OpenListError(f"Multipart complete request failed: {exc}", code=503) from exc
 
-        data = self._parse_response(resp, "Multipart complete")
-        if data.get("code") != 200:
-            raise OpenListError(
-                data.get("message", "Multipart complete failed"), code=data.get("code", 500)
+        async def _send(client: httpx.AsyncClient, token: str) -> httpx.Response:
+            return await client.post(
+                "/fs/multipart/complete",
+                headers={"Authorization": token, "X-Upload-Id": upload_id},
             )
-        result = data.get("data", {})
-        return result if isinstance(result, dict) else {}
+
+        return await self._send_with_auth_retry(_send, "Multipart complete", wrap_non_dict=False)
 
     async def multipart_status(
         self, upload_id: str = "", path: str = "", file_size: int = 0
     ) -> dict[str, Any]:
         """Query a multipart session by upload_id, or by path+size."""
-        await self.ensure_authenticated()
-        client = await self._get_client()
         params: dict[str, Any] = {}
         if upload_id:
             params["upload_id"] = upload_id
@@ -461,38 +512,29 @@ class OpenListClient:
             params["size"] = file_size
         else:
             raise ValueError("multipart_status requires upload_id, or path and file_size")
-        try:
-            resp = await client.get("/fs/multipart/status", params=params, headers=self._headers)
-        except httpx.HTTPError as exc:
-            raise OpenListError(f"Multipart status request failed: {exc}", code=503) from exc
 
-        data = self._parse_response(resp, "Multipart status")
-        if data.get("code") != 200:
-            raise OpenListError(
-                data.get("message", "Multipart status failed"), code=data.get("code", 500)
-            )
-        result = data.get("data", {})
-        return result if isinstance(result, dict) else {}
+        async def _send(client: httpx.AsyncClient, token: str) -> httpx.Response:
+            headers = {"Content-Type": "application/json"}
+            if token:
+                headers["Authorization"] = token
+            return await client.get("/fs/multipart/status", params=params, headers=headers)
+
+        return await self._send_with_auth_retry(_send, "Multipart status", wrap_non_dict=False)
 
     async def multipart_abort(self, upload_id: str) -> dict[str, Any]:
         """Abort a multipart upload session and discard its chunks."""
-        await self.ensure_authenticated()
-        client = await self._get_client()
-        try:
-            resp = await client.post(
-                "/fs/multipart/abort",
-                headers={"Authorization": self._token or "", "X-Upload-Id": upload_id},
-            )
-        except httpx.HTTPError as exc:
-            raise OpenListError(f"Multipart abort request failed: {exc}", code=503) from exc
 
-        data = self._parse_response(resp, "Multipart abort")
-        if data.get("code") != 200:
-            raise OpenListError(
-                data.get("message", "Multipart abort failed"), code=data.get("code", 500)
+        async def _send(client: httpx.AsyncClient, token: str) -> httpx.Response:
+            return await client.post(
+                "/fs/multipart/abort",
+                headers={"Authorization": token, "X-Upload-Id": upload_id},
             )
-        result = data.get("data", {})
-        return result if isinstance(result, dict) else {}
+
+        return await self._send_with_auth_retry(_send, "Multipart abort", wrap_non_dict=False)
+
+    def update_password(self, new_password: str) -> None:
+        """Update the in-memory password used for future automatic re-authentication."""
+        self._config.password = new_password
 
     def clear_token(self) -> None:
         """Clear the cached authentication token."""
