@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 
-from .._compat import FastMCP
+from .._compat import ADDITIVE, DESTRUCTIVE_IDEMPOTENT, READ_ONLY, FastMCP
 from ..client import get_client
 from . import enforce_writable, validate_pagination
 
@@ -28,13 +28,17 @@ _ALL_TASK_TYPES = "all"
 TASK_LIST_STATUSES = {"done", "undone"}
 
 
-def _validate_task_type(task_type: str) -> str:
+def _validate_task_type(task_type: str, *, allow_all: bool = False) -> str:
     task_type = task_type.strip()
-    if task_type != _ALL_TASK_TYPES and task_type not in TASK_TYPES:
-        raise ValueError(
-            f"Unsupported task_type: {task_type}. "
-            f"Supported values: {', '.join(sorted(TASK_TYPES))} or '{_ALL_TASK_TYPES}' (all)"
+    if allow_all and task_type == _ALL_TASK_TYPES:
+        return task_type
+    if task_type not in TASK_TYPES:
+        allowed = (
+            f"{', '.join(sorted(TASK_TYPES))} or '{_ALL_TASK_TYPES}' (all)"
+            if allow_all
+            else ", ".join(sorted(TASK_TYPES))
         )
+        raise ValueError(f"Unsupported task_type: {task_type}. Supported values: {allowed}")
     return task_type
 
 
@@ -48,7 +52,7 @@ def _task_params(task_id: str) -> dict[str, str]:
 def register_task_tools(mcp: FastMCP) -> None:
     """Register task management MCP tools."""
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def list_tasks(
         task_type: str = "offline_download",
         status: str = "undone",
@@ -73,7 +77,7 @@ def register_task_tools(mcp: FastMCP) -> None:
             all categories are merged with a "task_type" label on each entry.
         """
 
-        task_type = _validate_task_type(task_type)
+        task_type = _validate_task_type(task_type, allow_all=True)
         status = status.strip()
         if status not in TASK_LIST_STATUSES:
             raise ValueError(
@@ -124,7 +128,7 @@ def register_task_tools(mcp: FastMCP) -> None:
         )
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_task_info(
         task_id: str,
         task_type: str = "offline_download",
@@ -147,7 +151,7 @@ def register_task_tools(mcp: FastMCP) -> None:
         )
         return json.dumps(data, indent=2, ensure_ascii=False)
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def delete_task(
         task_id: str,
         task_type: str = "offline_download",
@@ -172,7 +176,7 @@ def register_task_tools(mcp: FastMCP) -> None:
         )
         return f"Task deleted successfully: {task_id}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE)
     async def retry_task(
         task_id: str,
         task_type: str = "offline_download",
@@ -188,7 +192,7 @@ def register_task_tools(mcp: FastMCP) -> None:
         )
         return f"Task retry submitted: {task_id}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def cancel_task(
         task_id: str,
         task_type: str = "offline_download",
@@ -213,7 +217,7 @@ def register_task_tools(mcp: FastMCP) -> None:
         )
         return f"Task cancelled: {task_id}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def batch_cancel_tasks(
         task_ids: list[str],
         task_type: str = "offline_download",
@@ -243,7 +247,7 @@ def register_task_tools(mcp: FastMCP) -> None:
         )
         return f"Batch cancel submitted for {len(task_ids)} task(s): {task_ids}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def batch_delete_tasks(
         task_ids: list[str],
         task_type: str = "offline_download",
@@ -273,7 +277,7 @@ def register_task_tools(mcp: FastMCP) -> None:
         )
         return f"Batch delete submitted for {len(task_ids)} task(s): {task_ids}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE)
     async def batch_retry_tasks(
         task_ids: list[str],
         task_type: str = "offline_download",
@@ -299,7 +303,7 @@ def register_task_tools(mcp: FastMCP) -> None:
         )
         return f"Batch retry submitted for {len(task_ids)} task(s): {task_ids}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def clear_done_tasks(
         task_type: str = "offline_download",
     ) -> str:
@@ -323,7 +327,7 @@ def register_task_tools(mcp: FastMCP) -> None:
         )
         return f"Cleared all done/failed/cancelled tasks of type: {task_type}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
     async def clear_succeeded_tasks(
         task_type: str = "offline_download",
     ) -> str:
@@ -346,7 +350,7 @@ def register_task_tools(mcp: FastMCP) -> None:
         )
         return f"Cleared all succeeded tasks of type: {task_type}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE)
     async def retry_failed_tasks(
         task_type: str = "offline_download",
     ) -> str:

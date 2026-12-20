@@ -198,3 +198,31 @@ async def test_batch_tasks_require_nonempty_ids(task_tools) -> None:
 
     result = await tools["batch_retry_tasks"](task_ids=[], task_type="offline_download")
     assert "no task" in result.lower()
+
+
+@pytest.mark.asyncio
+async def test_all_task_type_rejected_for_single_and_write_operations(task_tools) -> None:
+    tools, client = task_tools
+
+    with pytest.raises(ValueError, match="Unsupported task_type"):
+        await tools["get_task_info"]("t1", task_type="all")
+    with pytest.raises(ValueError, match="Unsupported task_type"):
+        await tools["delete_task"]("t1", task_type="all", confirm=True)
+    with pytest.raises(ValueError, match="Unsupported task_type"):
+        await tools["retry_task"]("t1", task_type="all")
+    with pytest.raises(ValueError, match="Unsupported task_type"):
+        await tools["cancel_task"]("t1", task_type="all", confirm=True)
+    with pytest.raises(ValueError, match="Unsupported task_type"):
+        await tools["batch_cancel_tasks"](["t1"], task_type="all", confirm=True)
+    with pytest.raises(ValueError, match="Unsupported task_type"):
+        await tools["batch_delete_tasks"](["t1"], task_type="all", confirm=True)
+    with pytest.raises(ValueError, match="Unsupported task_type"):
+        await tools["batch_retry_tasks"](["t1"], task_type="all")
+    with pytest.raises(ValueError, match="Unsupported task_type"):
+        await tools["clear_done_tasks"](task_type="all")
+    with pytest.raises(ValueError, match="Unsupported task_type"):
+        await tools["clear_succeeded_tasks"](task_type="all")
+    with pytest.raises(ValueError, match="Unsupported task_type"):
+        await tools["retry_failed_tasks"](task_type="all")
+
+    assert client.requests == []

@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import json
 
-from .._compat import FastMCP
+from .._compat import (
+    ADDITIVE_IDEMPOTENT,
+    DESTRUCTIVE_IDEMPOTENT,
+    READ_ONLY,
+    FastMCP,
+)
 from ..client import OpenList2FAError, OpenListError, _generate_totp, get_client
 from ..config import get_config
-from . import enforce_writable
+from . import enforce_path_allowed, enforce_writable
 
 
 def register_auth_tools(mcp: FastMCP) -> None:
-    """Register authentication-related MCP tools."""
+    """Register authentication and current-user MCP tools."""
 
-    @mcp.tool()
+    @mcp.tool(annotations=ADDITIVE_IDEMPOTENT)
     async def login(otp_code: str = "") -> str:
         """Login to OpenList server using configured credentials.
 
@@ -53,11 +58,83 @@ def register_auth_tools(mcp: FastMCP) -> None:
         except OpenListError as exc:
             return f"Login failed: {exc.message}"
 
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
+    async def logout() -> str:
+        """Logout from the OpenList server and invalidate the current token.
+
+        After logout, the next API call will trigger automatic re-login
+        using configured credentials.
+        """
+        client = await get_client()
+        await client.request("GET", "auth/logout")
+        client.clear_token()
+        return "Logged out successfully. Token invalidated."
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def get_me() -> str:
+        """Get the current authenticated user's profile information.
+
+        Returns user details including username, role, permissions, and 2FA status.
+        """
+        client = await get_client()
+        data = await client.request("GET", "me")
+        return json.dumps(data, indent=2, ensure_ascii=False)
+
+    @mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
+    async def update_current_user(
+        password: str = "",
+        old_password: str = "",
+        base_path: str = "",
+        confirm: bool = False,
+    ) -> str:
+        """Update the current user's profile (password, base path).
+
+        At least one field must be provided. Changing password requires
+        both old_password and password.
+
+        Args:
+            password: New password (if changing).
+            old_password: Current password (required when changing password).
+            base_path: New base path for the user's storage scope.
+            confirm: Must be true to actually update profile. Defaults to false.
+
+        Returns:
+            Success or error message.
+        """
+        if not confirm:
+            return (
+                "⚠️ Profile update not performed. Re-run with confirm=true to update your profile."
+            )
+        if not password and not base_path:
+            return "Nothing to update. Provide at least one field."
+        enforce_writable("update_current_user")
+        body: dict[str, str] = {}
+        if password:
+            if not old_password:
+                return "old_password is required when changing password."
+            body["password"] = password
+            body["old_password"] = old_password
+        if base_path:
+            enforce_path_allowed(base_path)
+            body["base_path"] = base_path
+        client = await get_client()
+        await client.request("POST", "me/update", json=body)
+        if password:
+            get_config().password = password
+            if hasattr(client, "update_password"):
+                client.update_password(password)
+        msg = []
+        if password:
+            msg.append("password changed")
+        if base_path:
+            msg.append(f'base_path set to "{base_path}"')
+        return f"Profile updated: {', '.join(msg)}."
+
 
 def register_public_tools(mcp: FastMCP) -> None:
     """Register public (no-auth) MCP tools."""
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     async def get_public_settings() -> str:
         """Get public settings of the OpenList server.
 
@@ -70,99 +147,3 @@ def register_public_tools(mcp: FastMCP) -> None:
         client = await get_client()
         data = await client.request("GET", "public/settings", require_auth=False)
         return json.dumps(data, indent=2, ensure_ascii=False)
-
-    @mcp.tool()
-    async def list_my_ssh_keys() -> str:
-        """List SSH public keys for the current user.
-
-        Useful when the OpenList server uses SFTP/SSH storage backends.
-
-        Returns:
-            JSON string with SSH key list.
-        """
-        client = await get_client()
-        data = await client.request("GET", "me/sshkey/list")
-        return json.dumps(data, indent=2, ensure_ascii=False)
-
-    @mcp.tool()
-    async def add_ssh_key(title: str, public_key: str) -> str:
-        """Add a new SSH public key for the current user.
-
-        Args:
-            title: A name/label for the key (e.g. "my-laptop").
-            public_key: The SSH public key content (ssh-rsa AAA...).
-
-        Returns:
-            Success or error message.
-        """
-        if not title or not public_key:
-            return "Both title and public_key are required."
-        enforce_writable("add_ssh_key")
-        client = await get_client()
-        await client.request(
-            "POST",
-            "me/sshkey/add",
-            json={"title": title, "public_key": public_key},
-        )
-        return f"SSH public key '{title}' added successfully."
-
-    @mcp.tool()
-    async def delete_ssh_key(key_id: int, confirm: bool = False) -> str:
-        """Delete an SSH public key by its ID.
-
-        Args:
-            key_id: The numeric ID of the SSH key to delete.
-            confirm: Must be true to actually delete. Defaults to false.
-
-        Returns:
-            Success or error message.
-        """
-        if not confirm:
-            return "⚠️ SSH key deletion not performed. Re-run with confirm=true to delete it."
-        enforce_writable("delete_ssh_key")
-        client = await get_client()
-        await client.request(
-            "POST",
-            "me/sshkey/delete",
-            json={"id": key_id},
-        )
-        return f"SSH key {key_id} deleted successfully."
-
-    @mcp.tool()
-    async def update_current_user(
-        password: str = "",
-        old_password: str = "",
-        base_path: str = "",
-    ) -> str:
-        """Update the current user's profile (password, base path).
-
-        At least one field must be provided. Changing password requires
-        both old_password and password.
-
-        Args:
-            password: New password (if changing).
-            old_password: Current password (required when changing password).
-            base_path: New base path for the user's storage scope.
-
-        Returns:
-            Success or error message.
-        """
-        if not password and not base_path:
-            return "Nothing to update. Provide at least one field."
-        enforce_writable("update_current_user")
-        body = {}
-        if password:
-            if not old_password:
-                return "old_password is required when changing password."
-            body["password"] = password
-            body["old_password"] = old_password
-        if base_path:
-            body["base_path"] = base_path
-        client = await get_client()
-        await client.request("POST", "me/update", json=body)
-        msg = []
-        if password:
-            msg.append("password changed")
-        if base_path:
-            msg.append(f'base_path set to "{base_path}"')
-        return f"Profile updated: {', '.join(msg)}."
